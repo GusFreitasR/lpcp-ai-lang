@@ -1,0 +1,20 @@
+def main() {
+    numeros = [];
+    n = to_float(input());
+    while (n >= 0) {
+        numeros = numeros + [n];
+        n = to_float(input());
+    }
+
+    faixa1 = len([v for v in numeros if v >= 0 and v <= 25]);
+    faixa2 = len([v for v in numeros if v >= 26 and v <= 50]);
+    faixa3 = len([v for v in numeros if v >= 51 and v <= 75]);
+    faixa4 = len([v for v in numeros if v >= 76 and v <= 100]);
+
+    print("[0, 25]: " cat to_string(faixa1));
+    print("[26, 50]: " cat to_string(faixa2));
+    print("[51, 75]: " cat to_string(faixa3));
+    print("[76, 100]: " cat to_string(faixa4));
+}
+
+main();

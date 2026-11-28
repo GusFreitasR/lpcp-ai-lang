@@ -1,0 +1,192 @@
+<program> → <decl_list> <main_exec>
+          | <main_exec>
+
+<decl_list> → <decl>
+            | <decl> <decl_list>
+
+<decl> → <func_def>
+       | <model_def>
+       | <enum_def>
+       | <const_decl> ";"
+
+<main_exec> → "def" "main" "(" ")" <func_block> "main" "(" ")" ";"
+            | <stmt_list>
+
+<func_block> → "{" <local_decl_list> <stmt_list> "}"
+             | "{" <stmt_list> "}"
+
+<local_decl_list> → <local_decl>
+                  | <local_decl> <local_decl_list>
+
+<local_decl> → <func_def>
+             | <const_decl> ";"
+
+<block> → "{" <stmt_list> "}"
+        | "{" "}"
+
+<stmt_list> → <stmt>
+            | <stmt> <stmt_list>
+
+<stmt> → <simple_stmt> ";"
+       | <control_stmt>
+       | <jump_stmt> ";"
+
+<simple_stmt> → <assign>
+              | <func_call>
+              | <io_stmt>
+
+<control_stmt> → <if_stmt>
+               | <loop_stmt>
+
+<loop_stmt> → <while_stmt>
+            | <for_stmt>
+
+<jump_stmt> → <return_stmt>
+
+<io_stmt> → <print_stmt>
+
+<func_def> → "def" <id> "(" <param_list> ")" <func_block>
+           | "def" <id> "(" ")" <func_block>
+
+<param_list> → <id>
+             | <id> "," <param_list>
+
+<model_def> → "model" <id> "{" <model_body> "}"
+
+<model_body> → <assign> ";"
+             | <func_def>
+             | <assign> ";" <model_body>
+             | <func_def> <model_body>
+
+<enum_def> → "enum" <id> "{" <id_list> "}"
+
+<id_list> → <id>
+          | <id> "," <id_list>
+
+<const_decl> → "const" <id> "=" <const_val>
+
+<const_val> → <literal>
+            | <id>
+
+<assign> → <var> <assign_op> <expr>
+
+<assign_op> → "="
+            | "+="
+            | "-="
+            | "*="
+            | "/="
+
+<var> → <id>
+      | <var> "[" <index_list> "]"
+
+<func_call> → <id> "(" <arg_list> ")"
+            | <id> "(" ")"
+            | <built_in>
+
+<built_in> → <input_call>
+           | "len" "(" <expr> ")"
+           | "split" "(" <expr> "," <expr> ")"
+           | "zeros" "(" <arg_list> ")"
+           | "ones" "(" <arg_list> ")"
+           | "reshape" "(" <expr> "," <expr> ")"
+           | "dot" "(" <expr> "," <expr> ")"
+           | "to_int" "(" <expr> ")"
+           | "to_float" "(" <expr> ")"
+           | "to_string" "(" <expr> ")"
+           | "to_bool" "(" <expr> ")"
+
+<input_call> → "input" "(" ")"
+             | "input" "(" <expr> ")"
+
+<arg_list> → <expr>
+           | <expr> "," <arg_list>
+
+<return_stmt> → "return" <expr>
+              | "return"
+
+<print_stmt> → "print" "(" <expr> ")"
+
+<if_stmt> → "if" "(" <logic_expr> ")" <block>
+          | "if" "(" <logic_expr> ")" <block> "else" <block>
+          | "if" "(" <logic_expr> ")" <block> "else" <if_stmt>
+
+<while_stmt> → "while" "(" <logic_expr> ")" <block>
+
+<for_stmt> → "for" "(" <assign> ";" <logic_expr> ";" <assign> ")" <block>
+           | "for" "(" <id> "in" <expr> ")" <block>
+
+<logic_expr> → <logic_expr> "or" <logic_term>
+             | <logic_term>
+
+<logic_term> → <logic_term> "and" <rel_expr>
+             | <rel_expr>
+
+<rel_expr> → "not" <rel_expr>
+           | <expr> <rel_op> <expr>
+           | <expr>
+
+<rel_op> → "=="
+         | "!="
+         | "<"
+         | "<="
+         | ">"
+         | ">="
+         | "in"
+
+<expr> → <expr> "+" <term>
+       | <expr> "-" <term>
+       | <expr> "cat" <term>
+       | <term>
+
+<term> → <term> "*" <factor>
+       | <term> "/" <factor>
+       | <term> "%" <factor>
+       | <term> "@" <factor>
+       | <factor>
+
+<factor> → <unary> "**" <factor>
+         | <unary> "^" <factor>
+         | <unary>
+
+<unary> → "-" <unary>
+        | "+" <unary>
+        | <primary>
+
+<primary> → <var>
+          | <literal>
+          | <func_call>
+          | <list>
+          | <list_comp>
+          | <dict>
+          | "(" <expr> ")"
+
+<index_list> → <slice>
+             | <slice> "," <index_list>
+
+<slice> → <expr>
+        | <expr> ":" <expr>
+        | <expr> ":"
+        | ":" <expr>
+        | ":"
+
+<list> → "[" <arg_list> "]"
+       | "[" "]"
+
+<list_comp> → "[" <expr> "for" <id> "in" <expr> "]"
+            | "[" <expr> "for" <id> "in" <expr> "if" <logic_expr> "]"
+
+<dict> → "{" <kv_list> "}"
+       | "{" "}"
+
+<kv_list> → <kv_pair>
+          | <kv_pair> "," <kv_list>
+
+<kv_pair> → <string_literal> ":" <expr>
+
+<literal> → <int_literal>
+          | <float_literal>
+          | <string_literal>
+          | <bool_literal>
+
+<bool_literal> → "true"
+               | "false"
