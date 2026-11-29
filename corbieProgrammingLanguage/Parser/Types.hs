@@ -12,6 +12,15 @@ data ListShape
   | ShapeIrregular
   deriving (Eq, Show)
 
+data EvaluatorType
+  = EvInt Int
+  | EvFloat Double
+  | EvBool Bool
+  | EvString String
+  | EvList [EvaluatorType]
+  | EvDict [(String, EvaluatorType)]
+  deriving (Eq, Show)
+
 data CorbieType
   = TInt
   | TFloat

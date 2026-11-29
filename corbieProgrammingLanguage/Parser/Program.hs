@@ -30,3 +30,4 @@ runFile filename = do
     Right (ast, symbols) -> do
       putStr (prettyProgram ast)
       putStrLn (prettySymbolTable symbols)
+      executeProgram ast

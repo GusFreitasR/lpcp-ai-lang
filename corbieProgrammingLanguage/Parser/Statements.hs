@@ -2,6 +2,7 @@ module Parser.Statements where
 
 import Scanner
 import Text.Parsec
+import Data.List (intercalate)
 import Parser.Types
 import Parser.Tokens
 import Parser.SymbolTable
@@ -202,3 +203,26 @@ enumDefStmt = do
   closeBraceToken
   declareEnum nameTok enumTok members
   return (EnumDefStmt (tokenName nameTok) (map tokenName members))
+
+executeProgram :: Program -> IO ()
+executeProgram (Program statements) = mapM_ executeStmt statements
+
+executeStmt :: Stmt -> IO ()
+executeStmt (PrintStmt expr) =
+  case evalValue expr of
+    Left err -> ioError (userError err)
+    Right value -> putStrLn (renderEvaluatorValue value)
+executeStmt stmt =
+  ioError (userError ("Instrução ainda não implementada: " ++ show stmt))
+
+renderEvaluatorValue :: EvaluatorType -> String
+renderEvaluatorValue (EvInt n) = show n
+renderEvaluatorValue (EvFloat n) = show n
+renderEvaluatorValue (EvBool b) = if b then "true" else "false"
+renderEvaluatorValue (EvString s) = s
+renderEvaluatorValue (EvList values) =
+  "[" ++ intercalate ", " (map renderEvaluatorValue values) ++ "]"
+renderEvaluatorValue (EvDict pairs) =
+  "{" ++ intercalate ", "
+    [show key ++ ": " ++ renderEvaluatorValue value | (key, value) <- pairs]
+    ++ "}"

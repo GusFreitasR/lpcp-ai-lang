@@ -451,6 +451,19 @@ evalExpr (BinaryExpr op left right) = do
   rt <- evalExpr right
   evalBinaryType op lt rt
 
+evalValue :: Expr -> Either String EvaluatorType
+evalValue (LitExpr (IntLit n)) = Right (EvInt n)
+evalValue (LitExpr (FloatLit n)) = Right (EvFloat n)
+evalValue (LitExpr (BoolLit b)) = Right (EvBool b)
+evalValue (LitExpr (StringLit s)) = Right (EvString s)
+evalValue (ListExpr elems) = EvList <$> mapM evalValue elems
+evalValue (DictExpr pairs) = do
+  values <- mapM (\(key, expr) -> do
+    value <- evalValue expr
+    return (key, value)) pairs
+  Right (EvDict values)
+evalValue _ = Left "runtime evaluation is not implemented for this expression"
+
 inferListType :: [Expr] -> Parser CorbieType
 inferListType [] = return (TList (ShapeKnown [0]))
 inferListType elems = do
