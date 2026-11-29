@@ -97,14 +97,16 @@ renderChildren prefix (Tree label children : rest) =
     ++ renderChildren prefix rest
 
 prettySymbolTable :: SymbolTable -> String
-prettySymbolTable [] = "Symbol table: (empty)"
+prettySymbolTable [] = "(empty)"
 prettySymbolTable symbols =
-  "Symbol table:\n" ++ unlines (map prettySymbol symbols)
+  unlines (map prettySymbol (reverse symbols))
   where
-    prettySymbol (Token _ (Identifier name), Token _ value) =
-      "  " ++ name ++ " = " ++ prettyTokenClass value
-    prettySymbol (Token _ name, Token _ value) =
-      "  " ++ prettyTokenClass name ++ " = " ++ prettyTokenClass value
+    constTag True  = " [const]"
+    constTag False = ""
+    prettySymbol (Token _ (Identifier name), Token _ value, isConst) =
+      "  " ++ name ++ constTag isConst ++ " = " ++ prettyTokenClass value
+    prettySymbol (Token _ name, Token _ value, isConst) =
+      "  " ++ prettyTokenClass name ++ constTag isConst ++ " = " ++ prettyTokenClass value
 
 prettyTokenClass :: TokenClass -> String
 prettyTokenClass tokenClass = case tokenClass of
