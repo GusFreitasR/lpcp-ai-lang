@@ -2,8 +2,6 @@ module Parser.Statements where
 
 import Scanner
 import Text.Parsec
-import Data.List (intercalate)
-import Data.IORef
 import Parser.Types
 import Parser.Tokens
 import Parser.SymbolTable
@@ -50,13 +48,14 @@ funcDefStmt = do
   openParenToken
   params <- sepBy idToken commaToken
   closeParenToken
-  declareFunc nameTok defTok params
+  scopedFn <- declareFunc nameTok defTok params
   stBefore <- getState
-  let prevInFunc = inFunction stBefore
-  modifyState (\s -> enterNamedScope (tokenName nameTok) (s { inFunction = True }))
+  let prevRet = funcReturn stBefore
+  modifyState (\s -> enterNamedScope (tokenName nameTok) (s { funcReturn = Just Nothing }))
   mapM_ (\param -> declareParam param defTok) params
   body <- blockStatements
-  modifyState (\s -> (exitScope s) { inFunction = prevInFunc })
+  finalizeFuncReturn scopedFn (length params)
+  modifyState (\s -> (exitScope s) { funcReturn = prevRet })
   return (FuncDefStmt (tokenName nameTok) (map tokenName params) body)
 
 ifStmt :: Parser Stmt
@@ -122,7 +121,7 @@ forIn = do
     then semanticError ("'for ... in' source must be iterable, got " ++ show srcType)
     else do
       modifyState (enterAnonScope "for")
-      declareSymbol variable inTok TDynamic Nothing
+      declareSymbol variable inTok TDynamic False
       body <- blockStatements
       modifyState exitScope
       return (ForInStmt (tokenName variable) source body)
@@ -172,8 +171,8 @@ constDeclStmt = do
   constToken
   nameTok <- idToken
   assignToken
-  (value, mIdTok) <- constValParser
-  declareConst nameTok value mIdTok
+  (value, mValTok) <- constValParser
+  declareConst nameTok value mValTok
   return (ConstDeclStmt (tokenName nameTok) value)
 
 constValParser :: Parser (Expr, Maybe Token)
@@ -190,9 +189,11 @@ modelDefStmt = do
   modelTok <- modelToken
   nameTok <- idToken
   declareModel nameTok modelTok
-  modifyState (enterNamedScope (tokenName nameTok))
+  stBefore <- getState
+  let prevRet = funcReturn stBefore
+  modifyState (\s -> enterNamedScope (tokenName nameTok) (s { funcReturn = Nothing }))
   body <- blockStatements
-  modifyState exitScope
+  modifyState (\s -> (exitScope s) { funcReturn = prevRet })
   return (ModelDefStmt (tokenName nameTok) body)
 
 enumDefStmt :: Parser Stmt
@@ -204,46 +205,3 @@ enumDefStmt = do
   closeBraceToken
   declareEnum nameTok enumTok members
   return (EnumDefStmt (tokenName nameTok) (map tokenName members))
-
-executeProgram :: Program -> IO ()
-executeProgram (Program statements) = do
-  env <- newIORef []
-  mapM_ (executeStmt env) statements
-
-executeStmt :: IORef RuntimeEnv -> Stmt -> IO ()
-executeStmt env (AssignStmt (AssignNode (SimpleVar name) OpAssign expr)) =
-  evaluateAndStore env name expr
-executeStmt env (ConstDeclStmt name expr) =
-  evaluateAndStore env name expr
-executeStmt env (PrintStmt expr) = do
-  runtimeEnv <- readIORef env
-  value <- evaluateOrFail (evalValue runtimeEnv expr)
-  putStrLn (renderEvaluatorValue value)
-executeStmt env stmt =
-  ioError (userError ("Instrução ainda não implementada: " ++ show stmt))
-
-evaluateAndStore :: IORef RuntimeEnv -> String -> Expr -> IO ()
-evaluateAndStore env name expr = do
-  runtimeEnv <- readIORef env
-  value <- evaluateOrFail (evalValue runtimeEnv expr)
-  modifyIORef' env (storeRuntimeValue name value)
-
-evaluateOrFail :: Either String a -> IO a
-evaluateOrFail result = case result of
-  Left err -> ioError (userError err)
-  Right value -> return value
-
-storeRuntimeValue :: String -> EvaluatorType -> RuntimeEnv -> RuntimeEnv
-storeRuntimeValue name value env = (name, value) : filter ((/= name) . fst) env
-
-renderEvaluatorValue :: EvaluatorType -> String
-renderEvaluatorValue (EvInt n) = show n
-renderEvaluatorValue (EvFloat n) = show n
-renderEvaluatorValue (EvBool b) = if b then "true" else "false"
-renderEvaluatorValue (EvString s) = s
-renderEvaluatorValue (EvList values) =
-  "[" ++ intercalate ", " (map renderEvaluatorValue values) ++ "]"
-renderEvaluatorValue (EvDict pairs) =
-  "{" ++ intercalate ", "
-    [show key ++ ": " ++ renderEvaluatorValue value | (key, value) <- pairs]
-    ++ "}"
