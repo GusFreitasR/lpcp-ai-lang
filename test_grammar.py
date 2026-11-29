@@ -273,7 +273,7 @@ class Parser:
         key = f"{scope}#{name_tok.val}"
         for t1, _, _ in self.symtable:
             if t1.val == key:
-                raise SemanticError(f"variable already declared: {key}")
+                raise SemanticError(f"Semantic error at {name_tok.pos}: variable already declared: {key}")
         scoped_tok = Token(name_tok.pos, 'Identifier', key)
         self.symtable.insert(0, (scoped_tok, val_tok, is_const))
         self.var_types[key] = typ
@@ -293,24 +293,52 @@ class Parser:
     def parse_program(self):
         stmts = []
         while self.current() is not None:
+            if self.current().cls == 'CloseBrace':
+                raise SyntaxError(f"Syntax error at {self.current().pos}: unexpected '}}' without matching '{{'")
             stmts.append(self.parse_stmt())
         return stmts
 
-    def parse_block_stmts(self):
-        self.expect('OpenBrace')
+    def expect_semicolon_for(self, start_tok):
+        if self.match('SemiColon'):
+            return
+        cur = self.current()
+        if cur is None:
+            raise SyntaxError(f"Syntax error at {start_tok.pos}: missing ';' at end of statement")
+        raise SyntaxError(f"Syntax error at {start_tok.pos}: missing ';' before {cur}")
+
+    def expect_open_brace(self, ctx, hdr_tok):
+        tok = self.match('OpenBrace')
+        if tok:
+            return tok
+        cur = self.current()
+        if cur is None:
+            raise SyntaxError(f"Syntax error at {hdr_tok.pos}: missing '{{' to open {ctx}")
+        raise SyntaxError(f"Syntax error at {hdr_tok.pos}: missing '{{' to open {ctx} (found {cur})")
+
+    def expect_close_brace(self, ctx, open_tok):
+        tok = self.match('CloseBrace')
+        if tok:
+            return tok
+        cur = self.current()
+        if cur is None:
+            raise SyntaxError(f"Syntax error at {open_tok.pos}: missing '}}' to close {ctx} opened at {open_tok.pos}")
+        raise SyntaxError(f"Syntax error at {cur.pos}: missing '}}' to close {ctx} opened at {open_tok.pos} (found {cur})")
+
+    def parse_block_stmts(self, ctx="block", hdr_tok=None):
+        open_tok = self.expect_open_brace(ctx, hdr_tok or self.current() or Token("EOF", "EOF"))
         stmts = []
         while self.current() and self.current().cls != 'CloseBrace':
             stmts.append(self.parse_stmt())
-        self.expect('CloseBrace')
+        self.expect_close_brace(ctx, open_tok)
         return stmts
 
-    def parse_scoped_block(self, prefix):
-        self.expect('OpenBrace')
+    def parse_scoped_block(self, prefix, ctx="block", hdr_tok=None):
+        open_tok = self.expect_open_brace(ctx, hdr_tok or self.current() or Token("EOF", "EOF"))
         self.enter_anon_scope(prefix)
         stmts = []
         while self.current() and self.current().cls != 'CloseBrace':
             stmts.append(self.parse_stmt())
-        self.expect('CloseBrace')
+        self.expect_close_brace(ctx, open_tok)
         self.exit_scope()
         return stmts
 
@@ -341,19 +369,19 @@ class Parser:
             next_tok = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
             if tok.cls == 'Identifier' and next_tok and next_tok.cls == 'OpenParen':
                 fc = self.parse_func_call()
-                self.expect('SemiColon')
+                self.expect_semicolon_for(tok)
                 self.check_func_call(fc[1], fc[2])
                 return ('FuncCallStmt', fc)
             assign = self.parse_assign()
-            self.expect('SemiColon')
+            self.expect_semicolon_for(tok)
             return ('AssignStmt', assign)
 
     def parse_const(self):
-        self.expect('Const')
+        const_tok = self.expect('Const')
         name_tok = self.expect('Identifier')
         self.expect('Assign')
         e, val_tok = self.parse_const_val()
-        self.expect('SemiColon')
+        self.expect_semicolon_for(const_tok)
         typ, resolved_tok = self.check_const_expr(e, val_tok)
         self.symtable_insert_scoped(name_tok, resolved_tok, typ=typ, is_const=True)
         return ('ConstDecl', name_tok.val, e)
@@ -394,7 +422,7 @@ class Parser:
         prev_ret = self.func_return
         self.func_return = None
         self.enter_named_scope(name_tok.val)
-        body = self.parse_block_stmts()
+        body = self.parse_block_stmts(f"model '{name_tok.val}'", model_tok)
         self.exit_scope()
         self.func_return = prev_ret
         return ('ModelDef', name_tok.val, body)
@@ -402,11 +430,11 @@ class Parser:
     def parse_enum(self):
         enum_tok = self.expect('Enum')
         name_tok = self.expect('Identifier')
-        self.expect('OpenBrace')
+        open_tok = self.expect_open_brace(f"enum '{name_tok.val}'", enum_tok)
         members = [self.expect('Identifier')]
         while self.match('Comma'):
             members.append(self.expect('Identifier'))
-        self.expect('CloseBrace')
+        self.expect_close_brace(f"enum '{name_tok.val}'", open_tok)
         enum_t = f"TEnum:{name_tok.val}"
         self.symtable_insert_scoped(name_tok, enum_tok, typ=enum_t, is_const=True)
         for m in members:
@@ -434,7 +462,7 @@ class Parser:
         self.enter_named_scope(name_tok.val)
         for pt in param_toks:
             self.symtable_insert_scoped(pt, def_tok, typ="TDynamic", is_const=False)
-        body = self.parse_block_stmts()
+        body = self.parse_block_stmts(f"function '{name_tok.val}'", def_tok)
         inferred_ret = self.func_return[0] if (self.func_return and self.func_return[0] is not None) else "TVoid"
         self.func_sigs[scoped_fn] = (arity, inferred_ret)
         self.exit_scope()
@@ -442,31 +470,32 @@ class Parser:
         return ('FuncDef', name_tok.val, [pt.val for pt in param_toks], body)
 
     def parse_if(self):
-        self.expect('If')
+        if_tok = self.expect('If')
         self.expect('OpenParen')
         cond = self.parse_logic_expr()
         self.expect('CloseParen')
         self.check_bool_condition('if', self.eval_expr(cond))
-        then_b = self.parse_scoped_block('if')
+        then_b = self.parse_scoped_block('if', 'if block', if_tok)
         else_b = None
-        if self.match('Else'):
+        else_tok = self.match('Else')
+        if else_tok:
             if self.current() and self.current().cls == 'If':
                 else_b = [self.parse_if()]
             else:
-                else_b = self.parse_scoped_block('else')
+                else_b = self.parse_scoped_block('else', 'else block', else_tok)
         return ('IfStmt', cond, then_b, else_b)
 
     def parse_while(self):
-        self.expect('While')
+        while_tok = self.expect('While')
         self.expect('OpenParen')
         cond = self.parse_logic_expr()
         self.expect('CloseParen')
         self.check_bool_condition('while', self.eval_expr(cond))
-        body = self.parse_scoped_block('while')
+        body = self.parse_scoped_block('while', 'while loop', while_tok)
         return ('WhileStmt', cond, body)
 
     def parse_for(self):
-        self.expect('For')
+        for_tok = self.expect('For')
         self.expect('OpenParen')
         t0 = self.current()
         t1 = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
@@ -480,19 +509,19 @@ class Parser:
                 raise SemanticError(f"'for ... in' source must be iterable, got {src_t}")
             self.enter_anon_scope('for')
             self.symtable_insert_scoped(var_tok, in_tok, typ="TDynamic")
-            body = self.parse_block_stmts()
+            body = self.parse_block_stmts('for-in loop', for_tok)
             self.exit_scope()
             return ('ForInStmt', var_tok.val, src, body)
         else:
             self.enter_anon_scope('for')
             init = self.parse_assign()
-            self.expect('SemiColon')
+            self.expect_semicolon_for(for_tok)
             cond = self.parse_logic_expr()
             self.check_bool_condition('for', self.eval_expr(cond))
-            self.expect('SemiColon')
+            self.expect_semicolon_for(for_tok)
             step = self.parse_assign()
             self.expect('CloseParen')
-            body = self.parse_block_stmts()
+            body = self.parse_block_stmts('for loop', for_tok)
             self.exit_scope()
             return ('ForStmt', init, cond, step, body)
 
@@ -508,30 +537,31 @@ class Parser:
         raise SemanticError(f"inconsistent return types in function: {t1} and {t2}")
 
     def parse_return(self):
-        self.expect('Return')
+        ret_tok = self.expect('Return')
         val = None
         if self.current() and self.current().cls != 'SemiColon':
             val = self.parse_logic_expr()
-        self.expect('SemiColon')
+        self.expect_semicolon_for(ret_tok)
         if self.func_return is None:
-            raise SemanticError("'return' statement not allowed outside of a function")
+            raise SemanticError(f"Semantic error at {ret_tok.pos}: 'return' statement not allowed outside of a function")
         if val is not None:
             ret_t = self.eval_expr(val)
             if ret_t == 'TVoid':
-                raise SemanticError("cannot return a void expression")
+                raise SemanticError(f"Semantic error at {ret_tok.pos}: cannot return a void expression")
             prev_t = self.func_return[0]
             unified = ret_t if prev_t is None else self.unify_return_types(prev_t, ret_t)
             self.func_return = (unified,)
         return ('ReturnStmt', val)
 
     def parse_print(self):
-        if self.match('Print') is None:
-            id_t = self.expect('Identifier')
-            assert id_t.val == 'print'
+        p_tok = self.match('Print')
+        if p_tok is None:
+            p_tok = self.expect('Identifier')
+            assert p_tok.val == 'print'
         self.expect('OpenParen')
         e = self.parse_logic_expr()
         self.expect('CloseParen')
-        self.expect('SemiColon')
+        self.expect_semicolon_for(p_tok)
         self.eval_expr(e)
         return ('PrintStmt', e)
 
@@ -873,13 +903,12 @@ class Parser:
                 self.eval_expr(val)
             return 'TDict'
         if kind == 'ListComp':
-            _, val_expr, var_name, src_expr, cond_expr = e
+            _, val_expr, var_tok, src_expr, cond_expr = e
             src_t = self.eval_expr(src_expr)
             if not self.is_iterable(src_t):
                 raise SemanticError(f"list comprehension source must be iterable, got {src_t}")
             self.enter_anon_scope('lc')
-            var_tok = Token("", 'Identifier', var_name)
-            in_tok = Token("", 'In')
+            in_tok = Token(var_tok.pos, 'In')
             self.symtable_insert_scoped(var_tok, in_tok, typ='TDynamic')
             self.eval_expr(val_expr)
             if cond_expr is not None:
@@ -1136,7 +1165,7 @@ class Parser:
                     if self.match('If'):
                         cond = self.parse_logic_expr()
                     self.expect('CloseBracket')
-                    return ('ListComp', first, var_tok.val, src, cond)
+                    return ('ListComp', first, var_tok, src, cond)
             except Exception:
                 pass
             self.pos = save
@@ -1404,7 +1433,8 @@ class Evaluator:
         if kind == 'DictLit':
             return {k: self.eval_expr(frames, val) for k, val in e[1]}
         if kind == 'ListComp':
-            _, val_expr, var_name, src_expr, cond_expr = e
+            _, val_expr, var_tok, src_expr, cond_expr = e
+            var_name = var_tok.val
             src_val = self.eval_expr(frames, src_expr)
             items = list(src_val.keys()) if isinstance(src_val, dict) else list(src_val)
             out = []
@@ -1941,7 +1971,14 @@ negative_syntax_cases = [
     ("Const declaration with complex expression", "const BAD = 1 + 2;"),
     ("Empty assignment RHS", "x = ;"),
     ("Disallowed var keyword", "var x : int = 10;"),
-    ("Unterminated block", "def f() { x = 1;"),
+    ("Unterminated block (missing '}')", "def f() {\n    x = 1;\n"),
+    ("Missing '{' on function definition", "def f(a)\n    return a;"),
+    ("Python-style ':' instead of '{' on def", "def f(a): { return a; }"),
+    ("Missing ';' inside function", "def f(a) {\n    x = a + 1\n    return x;\n}"),
+    ("Missing ';' at EOF", "x = 1"),
+    ("Missing '{' on if statement", "if (true)\n    x = 1;"),
+    ("Missing '}' on if block inside function", "def f() {\n    if (true) {\n        x = 1;\n}"),
+    ("Extra unmatched '}' at top level", "def f() { return 1; }\n}"),
     ("Disallowed increment operator ++", "i++;")
 ]
 
@@ -1979,6 +2016,7 @@ negative_semantic_cases = [
     ("Non-boolean condition in if/while", "if (123) { x = 1; }"),
     ("Return outside function", "return 10;"),
     ("Duplicate const in same scope", "const DUP = 1; const DUP = 2;"),
+    ("Duplicate enum reports line 2 (not line 3)", "enum Cor { Vermelho, Azul }\nenum Cor { Verde }\nx = 1;"),
     ("Division by zero literal", "x = 10 / 0;"),
     ("Division by zero constant", "const Z = 0; x = 10 / Z;"),
     ("Division by chained zero constant", "const Z = 0; const Z2 = Z; x = 10 / Z2;"),
