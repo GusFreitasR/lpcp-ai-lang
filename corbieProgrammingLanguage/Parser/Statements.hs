@@ -3,6 +3,7 @@ module Parser.Statements where
 import Scanner
 import Text.Parsec
 import Data.List (intercalate)
+import Data.IORef
 import Parser.Types
 import Parser.Tokens
 import Parser.SymbolTable
@@ -205,15 +206,35 @@ enumDefStmt = do
   return (EnumDefStmt (tokenName nameTok) (map tokenName members))
 
 executeProgram :: Program -> IO ()
-executeProgram (Program statements) = mapM_ executeStmt statements
+executeProgram (Program statements) = do
+  env <- newIORef []
+  mapM_ (executeStmt env) statements
 
-executeStmt :: Stmt -> IO ()
-executeStmt (PrintStmt expr) =
-  case evalValue expr of
-    Left err -> ioError (userError err)
-    Right value -> putStrLn (renderEvaluatorValue value)
-executeStmt stmt =
+executeStmt :: IORef RuntimeEnv -> Stmt -> IO ()
+executeStmt env (AssignStmt (AssignNode (SimpleVar name) OpAssign expr)) =
+  evaluateAndStore env name expr
+executeStmt env (ConstDeclStmt name expr) =
+  evaluateAndStore env name expr
+executeStmt env (PrintStmt expr) = do
+  runtimeEnv <- readIORef env
+  value <- evaluateOrFail (evalValue runtimeEnv expr)
+  putStrLn (renderEvaluatorValue value)
+executeStmt env stmt =
   ioError (userError ("Instrução ainda não implementada: " ++ show stmt))
+
+evaluateAndStore :: IORef RuntimeEnv -> String -> Expr -> IO ()
+evaluateAndStore env name expr = do
+  runtimeEnv <- readIORef env
+  value <- evaluateOrFail (evalValue runtimeEnv expr)
+  modifyIORef' env (storeRuntimeValue name value)
+
+evaluateOrFail :: Either String a -> IO a
+evaluateOrFail result = case result of
+  Left err -> ioError (userError err)
+  Right value -> return value
+
+storeRuntimeValue :: String -> EvaluatorType -> RuntimeEnv -> RuntimeEnv
+storeRuntimeValue name value env = (name, value) : filter ((/= name) . fst) env
 
 renderEvaluatorValue :: EvaluatorType -> String
 renderEvaluatorValue (EvInt n) = show n

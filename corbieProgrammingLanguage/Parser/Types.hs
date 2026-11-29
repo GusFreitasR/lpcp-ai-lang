@@ -21,6 +21,8 @@ data EvaluatorType
   | EvDict [(String, EvaluatorType)]
   deriving (Eq, Show)
 
+type RuntimeEnv = [(String, EvaluatorType)]
+
 data CorbieType
   = TInt
   | TFloat

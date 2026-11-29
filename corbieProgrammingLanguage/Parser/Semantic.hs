@@ -1,6 +1,7 @@
 module Parser.Semantic where
 
 import Scanner
+import Data.Fixed (mod')
 import Text.Parsec (getPosition, getState, modifyState)
 import Text.Parsec.Pos (sourceColumn, sourceLine)
 import Parser.Types
@@ -451,18 +452,24 @@ evalExpr (BinaryExpr op left right) = do
   rt <- evalExpr right
   evalBinaryType op lt rt
 
-evalValue :: Expr -> Either String EvaluatorType
-evalValue (LitExpr (IntLit n)) = Right (EvInt n)
-evalValue (LitExpr (FloatLit n)) = Right (EvFloat n)
-evalValue (LitExpr (BoolLit b)) = Right (EvBool b)
-evalValue (LitExpr (StringLit s)) = Right (EvString s)
-evalValue (ListExpr elems) = EvList <$> mapM evalValue elems
-evalValue (DictExpr pairs) = do
+evalValue :: RuntimeEnv -> Expr -> Either String EvaluatorType
+evalValue _ (LitExpr (IntLit n)) = Right (EvInt n)
+evalValue _ (LitExpr (FloatLit n)) = Right (EvFloat n)
+evalValue _ (LitExpr (BoolLit b)) = Right (EvBool b)
+evalValue _ (LitExpr (StringLit s)) = Right (EvString s)
+evalValue env (VarExpr (SimpleVar name)) =
+  maybe (Left ("runtime variable '" ++ name ++ "' has no value")) Right (lookup name env)
+evalValue env (ListExpr elems) = EvList <$> mapM (evalValue env) elems
+evalValue env (DictExpr pairs) = do
   values <- mapM (\(key, expr) -> do
-    value <- evalValue expr
+    value <- evalValue env expr
     return (key, value)) pairs
   Right (EvDict values)
-evalValue _ = Left "runtime evaluation is not implemented for this expression"
+evalValue env (BinaryExpr op leftExpr rightExpr) = do
+  leftValue  <- evalValue env leftExpr
+  rightValue <- evalValue env rightExpr
+  evalBinaryValue op leftValue rightValue
+evalValue _ _ = Left "runtime evaluation is not implemented for this expression"
 
 inferListType :: [Expr] -> Parser CorbieType
 inferListType [] = return (TList (ShapeKnown [0]))
@@ -609,6 +616,79 @@ evalBinaryType op lt rt
                       else return TInt
         else semanticError ("arithmetic operator requires numeric operands, got " ++ show lt ++ " and " ++ show rt)
 evalBinaryType _ _ _ = return TDynamic
+
+{-
+  FALTA IMPLEMENTAR NA FUNÇÃO:
+    - adição de strings e listas
+    - concatenação
+    - comparações
+    - operadores lógicos (permitir curto circuito)
+    - pertinência (verificar elemento em lista)
+    - operação matricial
+-}
+evalBinaryValue :: BinOp -> EvaluatorType -> EvaluatorType
+               -> Either String EvaluatorType
+evalBinaryValue OpAdd (EvInt a) (EvInt b) =
+  Right (EvInt (a + b))
+evalBinaryValue OpAdd (EvInt a) (EvFloat b) =
+  Right (EvFloat (fromIntegral a + b))
+evalBinaryValue OpAdd (EvFloat a) (EvInt b) =
+  Right (EvFloat (a + fromIntegral b))
+evalBinaryValue OpAdd (EvFloat a) (EvFloat b) =
+  Right (EvFloat (a + b))
+evalBinaryValue OpSub (EvInt a) (EvInt b) =
+  Right (EvInt (a - b))
+evalBinaryValue OpSub (EvInt a) (EvFloat b) =
+  Right (EvFloat (fromIntegral a - b))
+evalBinaryValue OpSub (EvFloat a) (EvInt b) =
+  Right (EvFloat (a - fromIntegral b))
+evalBinaryValue OpSub (EvFloat a) (EvFloat b) =
+  Right (EvFloat (a - b))
+evalBinaryValue OpMul (EvInt a) (EvInt b) =
+  Right (EvInt (a * b))
+evalBinaryValue OpMul (EvInt a) (EvFloat b) =
+  Right (EvFloat (fromIntegral a * b))
+evalBinaryValue OpMul (EvFloat a) (EvInt b) =
+  Right (EvFloat (a * fromIntegral b))
+evalBinaryValue OpMul (EvFloat a) (EvFloat b) =
+  Right (EvFloat (a * b))
+evalBinaryValue OpDiv _ (EvInt 0) =
+  Left "division by zero"
+evalBinaryValue OpDiv _ (EvFloat 0) =
+  Left "division by zero"
+evalBinaryValue OpDiv (EvInt a) (EvInt b) =
+  Right (EvInt (a `div` b))
+evalBinaryValue OpDiv (EvInt a) (EvFloat b) =
+  Right (EvFloat (fromIntegral a / b))
+evalBinaryValue OpDiv (EvFloat a) (EvInt b) =
+  Right (EvFloat (a / fromIntegral b))
+evalBinaryValue OpDiv (EvFloat a) (EvFloat b) =
+  Right (EvFloat (a / b))
+evalBinaryValue OpMod _ (EvInt 0) =
+  Left "modulo by zero"
+evalBinaryValue OpMod _ (EvFloat 0) =
+  Left "modulo by zero"
+evalBinaryValue OpMod (EvInt a) (EvInt b) =
+  Right (EvInt (a `mod` b))
+evalBinaryValue OpMod (EvInt a) (EvFloat b) =
+  Right (EvFloat (mod' (fromIntegral a) b))
+evalBinaryValue OpMod (EvFloat a) (EvInt b) =
+  Right (EvFloat (mod' a (fromIntegral b)))
+evalBinaryValue OpMod (EvFloat a) (EvFloat b) =
+  Right (EvFloat (mod' a b))
+evalBinaryValue OpPow (EvInt a) (EvInt b) =
+  if b < 0
+    then Left "integer exponent must be non-negative"
+    else Right (EvInt (a ^ b))
+evalBinaryValue OpPow (EvInt a) (EvFloat b) =
+  Right (EvFloat (fromIntegral a ** b))
+evalBinaryValue OpPow (EvFloat a) (EvInt b) =
+  Right (EvFloat (a ** fromIntegral b))
+evalBinaryValue OpPow (EvFloat a) (EvFloat b) =
+  Right (EvFloat (a ** b))
+evalBinaryValue op left right =
+  Left ("operator " ++ show op ++ " is not implemented for values "
+    ++ show left ++ " and " ++ show right)
 
 checkLogical :: String -> CorbieType -> CorbieType -> Parser CorbieType
 checkLogical opName lt rt
