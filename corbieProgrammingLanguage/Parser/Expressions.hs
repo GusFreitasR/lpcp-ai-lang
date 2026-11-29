@@ -139,7 +139,7 @@ listCompBody = do
   source <- expr
   condition <- optionMaybe (ifToken >> logicExpr)
   closeBracketToken
-  return (ListCompExpr value (tokenName varTok) source condition)
+  return (ListCompExpr value varTok source condition)
 
 normalListBody :: Parser Expr
 normalListBody = do

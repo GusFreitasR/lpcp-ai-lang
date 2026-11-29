@@ -86,7 +86,7 @@ data Expr
   | VarExpr Var
   | FuncCallExpr FuncCall
   | ListExpr [Expr]
-  | ListCompExpr Expr String Expr (Maybe Expr)
+  | ListCompExpr Expr Token Expr (Maybe Expr)
   | DictExpr [(String, Expr)]
   | BinaryExpr BinOp Expr Expr
   | UnaryExpr UnOp Expr

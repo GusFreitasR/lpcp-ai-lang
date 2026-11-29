@@ -10,6 +10,7 @@ import Data.List (intercalate, isInfixOf, isPrefixOf)
 import System.IO (hFlush, stdout)
 import Text.Read (readMaybe)
 import Parser.Types
+import Parser.Tokens (tokenName)
 import Parser.Semantic (coerceIntToFloat)
 
 -- | Monada simples de avaliacao com erros de execucao tratados sem excecoes IO.
@@ -360,7 +361,8 @@ evalExprVal frames (ListExpr elems)   = do
 evalExprVal frames (DictExpr pairs)   = do
   vals <- mapM (\(k, e) -> (\v -> (k, v)) <$> evalExprVal frames e) pairs
   RtDict <$> liftIO (newIORef vals)
-evalExprVal frames (ListCompExpr valExpr varName srcExpr mCond) = do
+evalExprVal frames (ListCompExpr valExpr varTok srcExpr mCond) = do
+  let varName = tokenName varTok
   srcVal <- evalExprVal frames srcExpr
   items <- toIterableItems srcVal
   results <- evalCompItems items

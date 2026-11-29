@@ -1,8 +1,7 @@
 module Parser.Semantic where
 
 import Scanner
-import Text.Parsec (getPosition, getState, modifyState)
-import Text.Parsec.Pos (sourceColumn, sourceLine)
+import Text.Parsec (getState, modifyState)
 import Parser.Types
 import Parser.SymbolTable
 
@@ -40,8 +39,15 @@ builtInFuncSigs =
 initialSemanticState :: ParserState
 initialSemanticState = initialParserState { funcSigs = builtInFuncSigs }
 
+formatAlexPos :: AlexPosn -> String
+formatAlexPos (AlexPn _ line col) = "line " ++ show line ++ ", column " ++ show col
+
 semanticError :: String -> Parser a
 semanticError msg = fail ("Semantic error: " ++ msg)
+
+semanticErrorAt :: Token -> String -> Parser a
+semanticErrorAt tok msg =
+  fail ("Semantic error at " ++ formatAlexPos (tokPos tok) ++ ": " ++ msg)
 
 tokPos :: Token -> AlexPosn
 tokPos (Token p _) = p
@@ -50,10 +56,14 @@ liftEitherState :: Either String ParserState -> Parser ()
 liftEitherState (Left err)   = semanticError err
 liftEitherState (Right newS) = modifyState (const newS)
 
+liftEitherStateAt :: Token -> Either String ParserState -> Parser ()
+liftEitherStateAt tok (Left err)   = semanticErrorAt tok err
+liftEitherStateAt _   (Right newS) = modifyState (const newS)
+
 declareSymbol :: Token -> Token -> CorbieType -> Bool -> Parser ()
 declareSymbol nameTok valTok typ isConst = do
   st <- getState
-  liftEitherState (insertScopedSymbol nameTok valTok typ isConst st)
+  liftEitherStateAt nameTok (insertScopedSymbol nameTok valTok typ isConst st)
 
 declareParam :: Token -> Token -> Parser ()
 declareParam paramTok defTok = declareSymbol paramTok defTok TDynamic False
@@ -76,7 +86,7 @@ declareFunc nameTok defTok params = do
   let scope    = currentScopeName st
       scopedFn = scopedName scope fnName
   case insertScopedSymbol nameTok defTok TDynamic True st of
-    Left err -> semanticError err
+    Left err -> semanticErrorAt nameTok err
     Right st' -> do
       let newSigs = upsertAssoc scopedFn (arity, TDynamic) (funcSigs st')
       modifyState (const (st' { funcSigs = newSigs }))
@@ -106,18 +116,19 @@ checkConstExpr (LitExpr (StringLit s)) mTok fallback =
   return (TString, maybe (Token (tokPos fallback) (StringLiteral s)) id mTok)
 checkConstExpr (LitExpr (BoolLit b)) mTok fallback =
   return (TBool, maybe (Token (tokPos fallback) (BoolLiteral b)) id mTok)
-checkConstExpr (VarExpr (SimpleVar refName)) _ _ = do
+checkConstExpr (VarExpr (SimpleVar refName)) mTok fallback = do
+  let errTok = maybe fallback id mTok
   st <- getState
   case symtable_lookup_scoped refName st of
-    Nothing -> semanticError ("undeclared constant '" ++ refName ++ "'")
+    Nothing -> semanticErrorAt errTok ("undeclared constant '" ++ refName ++ "'")
     Just (key, (_, existingValTok, isConst)) ->
       if not isConst
-        then semanticError ("constant initializer '" ++ refName ++ "' is not a constant")
+        then semanticErrorAt errTok ("constant initializer '" ++ refName ++ "' is not a constant")
         else case existingValTok of
-          Token _ Def   -> semanticError ("constant initializer '" ++ refName ++ "' is a function, not a constant value")
-          Token _ Model -> semanticError ("constant initializer '" ++ refName ++ "' is a model, not a constant value")
+          Token _ Def   -> semanticErrorAt errTok ("constant initializer '" ++ refName ++ "' is a function, not a constant value")
+          Token _ Model -> semanticErrorAt errTok ("constant initializer '" ++ refName ++ "' is a model, not a constant value")
           _             -> return (lookupTypeOrDyn key st, existingValTok)
-checkConstExpr _ _ _ = semanticError "constant must be initialized with a literal or another constant"
+checkConstExpr _ _ fallback = semanticErrorAt fallback "constant must be initialized with a literal or another constant"
 
 lookupTypeOrDyn :: String -> ParserState -> CorbieType
 lookupTypeOrDyn key st = case lookup key (varTypes st) of
@@ -364,17 +375,17 @@ unifyReturnTypes t1 t2
   | otherwise =
       semanticError ("inconsistent return types in function: " ++ show t1 ++ " and " ++ show t2)
 
-checkReturnStmt :: Maybe Expr -> Parser ()
-checkReturnStmt mExpr = do
+checkReturnStmt :: Token -> Maybe Expr -> Parser ()
+checkReturnStmt retTok mExpr = do
   st <- getState
   case funcReturn st of
-    Nothing -> semanticError "'return' statement not allowed outside of a function"
+    Nothing -> semanticErrorAt retTok "'return' statement not allowed outside of a function"
     Just mPrevType -> case mExpr of
       Nothing -> return ()
       Just e  -> do
         retT <- evalExpr e
         if retT == TVoid
-          then semanticError "cannot return a void expression"
+          then semanticErrorAt retTok "cannot return a void expression"
           else do
             unified <- case mPrevType of
               Nothing    -> return retT
@@ -388,7 +399,7 @@ checkAssign baseTok var op rhsExpr = do
     else return ()
   rhsType <- evalExpr rhsExpr
   if rhsType == TVoid
-    then semanticError "cannot assign void expression"
+    then semanticErrorAt baseTok "cannot assign void expression"
     else return ()
   let baseName = rawTokName baseTok
       valTok = case op of
@@ -408,9 +419,9 @@ checkAssign baseTok var op rhsExpr = do
       (key, _) <- checkVarChain var
       let baseT = lookupTypeOrDyn key st
       if isConstKey key st
-        then semanticError ("cannot mutate constant '" ++ baseName ++ "'")
+        then semanticErrorAt baseTok ("cannot mutate constant '" ++ baseName ++ "'")
         else if baseT == TString
-          then semanticError ("strings are immutable and cannot be assigned by index ('" ++ baseName ++ "')")
+          then semanticErrorAt baseTok ("strings are immutable and cannot be assigned by index ('" ++ baseName ++ "')")
           else case op of
             OpAssign -> return ()
             _        -> checkCompoundCompat op TDynamic rhsType
@@ -419,9 +430,9 @@ checkAssign baseTok var op rhsExpr = do
         Just (key, (_, existingValTok, isConst)) ->
           if isConst
             then case existingValTok of
-              Token _ Def   -> semanticError ("cannot assign to function '" ++ baseName ++ "'")
-              Token _ Model -> semanticError ("cannot assign to model '" ++ baseName ++ "'")
-              _             -> semanticError ("cannot assign to constant '" ++ baseName ++ "'")
+              Token _ Def   -> semanticErrorAt baseTok ("cannot assign to function '" ++ baseName ++ "'")
+              Token _ Model -> semanticErrorAt baseTok ("cannot assign to model '" ++ baseName ++ "'")
+              _             -> semanticErrorAt baseTok ("cannot assign to constant '" ++ baseName ++ "'")
             else do
               let curType = lookupTypeOrDyn key st
                   newType = case op of
@@ -431,13 +442,13 @@ checkAssign baseTok var op rhsExpr = do
                 OpAssign -> return ()
                 _        -> checkCompoundCompat op curType rhsType
               stNow <- getState
-              liftEitherState (updateScopedSymbol key baseTok valTok newType stNow)
+              liftEitherStateAt baseTok (updateScopedSymbol key baseTok valTok newType stNow)
         Nothing ->
           case op of
             OpAssign -> do
               stNow <- getState
-              liftEitherState (insertScopedSymbol baseTok valTok rhsType False stNow)
-            _ -> semanticError ("undeclared variable '" ++ baseName ++ "' in compound assignment")
+              liftEitherStateAt baseTok (insertScopedSymbol baseTok valTok rhsType False stNow)
+            _ -> semanticErrorAt baseTok ("undeclared variable '" ++ baseName ++ "' in compound assignment")
 
 checkCompoundCompat :: AssignOp -> CorbieType -> CorbieType -> Parser ()
 checkCompoundCompat OpPlusAssign lt rt  = evalBinaryType OpAdd lt rt >> return ()
@@ -471,16 +482,13 @@ evalExpr (FuncCallExpr (CallFunc name args)) = do
     else return retT
 evalExpr (ListExpr elems)        = inferListType elems
 evalExpr (DictExpr pairs)        = mapM_ (evalExpr . snd) pairs >> return TDict
-evalExpr (ListCompExpr valExpr varName srcExpr mCond) = do
+evalExpr (ListCompExpr valExpr varTok srcExpr mCond) = do
   srcType <- evalExpr srcExpr
   if not (isIterable srcType)
-    then semanticError ("list comprehension source must be iterable, got " ++ show srcType)
+    then semanticErrorAt varTok ("list comprehension source must be iterable, got " ++ show srcType)
     else do
       modifyState (enterAnonScope "lc")
-      pos <- getPosition
-      let alexP  = AlexPn 0 (sourceLine pos) (sourceColumn pos)
-          varTok = Token alexP (Identifier varName)
-          inTok  = Token alexP In
+      let inTok = Token (tokPos varTok) In
       declareSymbol varTok inTok TDynamic False
       _ <- evalExpr valExpr
       case mCond of
