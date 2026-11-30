@@ -1,6 +1,7 @@
 module Parser.Semantic where
 
 import Scanner
+import Data.Fixed (mod')
 import Text.Parsec (getPosition, getState, modifyState)
 import Text.Parsec.Pos (sourceColumn, sourceLine)
 import Parser.Types
@@ -73,10 +74,7 @@ declareConst :: Token -> Expr -> Maybe Token -> Parser ()
 declareConst nameTok valExpr mConstIdTok = do
   (typ, isZero) <- checkConstExpr valExpr
   let valTok = case valExpr of
-        LitExpr (IntLit n)    -> Token (tokPos nameTok) (IntLiteral n)
-        LitExpr (FloatLit n)  -> Token (tokPos nameTok) (FloatLiteral n)
-        LitExpr (StringLit s) -> Token (tokPos nameTok) (StringLiteral s)
-        LitExpr (BoolLit b)   -> Token (tokPos nameTok) (BoolLiteral b)
+        LitExpr lit -> Token (tokPos nameTok) (literalToTokenClass lit)
         _ -> case mConstIdTok of
                Just t  -> t
                Nothing -> Token (tokPos nameTok) Const
@@ -343,14 +341,13 @@ checkReturnStmt mExpr = do
 checkAssign :: Token -> Var -> AssignOp -> Expr -> Parser ()
 checkAssign baseTok var op rhsExpr = do
   rhsType <- evalExpr rhsExpr
-  let baseName = rawTokName baseTok
-      valTok = case rhsExpr of
-        LitExpr (IntLit n)    -> Token (tokPos baseTok) (IntLiteral n)
-        LitExpr (FloatLit n)  -> Token (tokPos baseTok) (FloatLiteral n)
-        LitExpr (StringLit s) -> Token (tokPos baseTok) (StringLiteral s)
-        LitExpr (BoolLit b)   -> Token (tokPos baseTok) (BoolLiteral b)
-        _                     -> Token (tokPos baseTok) Assign
   st <- getState
+  let baseName = rawTokName baseTok
+      assignedExpr = case compoundBinOp op of
+        Just binOp -> BinaryExpr binOp (VarExpr var) rhsExpr
+        Nothing    -> rhsExpr
+      valTok = Token (tokPos baseTok)
+                 (maybe Assign literalToTokenClass (staticValue st assignedExpr))
   case var of
     IndexVar _ _ -> do
       (key, _) <- checkVarChain var
@@ -384,12 +381,17 @@ checkAssign baseTok var op rhsExpr = do
               liftEitherState (insertScopedSymbol baseTok valTok rhsType Nothing stNow)
             _ -> semanticError ("undeclared variable '" ++ baseName ++ "' in compound assignment")
 
+compoundBinOp :: AssignOp -> Maybe BinOp
+compoundBinOp OpPlusAssign  = Just OpAdd
+compoundBinOp OpMinusAssign = Just OpSub
+compoundBinOp OpMultAssign  = Just OpMul
+compoundBinOp OpDivAssign   = Just OpDiv
+compoundBinOp OpAssign      = Nothing
+
 checkCompoundCompat :: AssignOp -> CorbieType -> CorbieType -> Parser ()
-checkCompoundCompat OpPlusAssign lt rt  = evalBinaryType OpAdd lt rt >> return ()
-checkCompoundCompat OpMinusAssign lt rt = evalBinaryType OpSub lt rt >> return ()
-checkCompoundCompat OpMultAssign lt rt  = evalBinaryType OpMul lt rt >> return ()
-checkCompoundCompat OpDivAssign lt rt   = evalBinaryType OpDiv lt rt >> return ()
-checkCompoundCompat OpAssign _ _        = return ()
+checkCompoundCompat op lt rt = case compoundBinOp op of
+  Just binOp -> evalBinaryType binOp lt rt >> return ()
+  Nothing    -> return ()
 
 combineCompoundType :: AssignOp -> CorbieType -> CorbieType -> CorbieType
 combineCompoundType OpPlusAssign TInt TInt           = TInt
@@ -402,6 +404,68 @@ combineCompoundType _ TFloat _                       = TFloat
 combineCompoundType _ _ TFloat                       = TFloat
 combineCompoundType _ TInt TInt                      = TInt
 combineCompoundType _ _ _                            = TDynamic
+
+staticValue :: ParserState -> Expr -> Maybe Literal
+staticValue _ (LitExpr lit) = Just lit
+staticValue st (VarExpr (SimpleVar name)) = do
+  (_, (_, Token _ val)) <- symtable_lookup_scoped name st
+  tokenClassToLiteral val
+staticValue st (UnaryExpr op e) = staticValue st e >>= foldUnary op
+staticValue st (BinaryExpr op left right) = do
+  l <- staticValue st left
+  r <- staticValue st right
+  foldArith op l r
+staticValue _ _ = Nothing
+
+foldUnary :: UnOp -> Literal -> Maybe Literal
+foldUnary OpNeg (IntLit n)       = Just (IntLit (negate n))
+foldUnary OpNeg (FloatLit d)     = Just (FloatLit (negate d))
+foldUnary OpPos lit@(IntLit _)   = Just lit
+foldUnary OpPos lit@(FloatLit _) = Just lit
+foldUnary _ _                    = Nothing
+
+coerceToFloat :: Literal -> Maybe Double
+coerceToFloat (IntLit n)   = Just (fromIntegral n)
+coerceToFloat (FloatLit d) = Just d
+coerceToFloat _            = Nothing
+
+foldArith :: BinOp -> Literal -> Literal -> Maybe Literal
+foldArith op (IntLit a) (IntLit b) = IntLit <$> intArith op a b
+foldArith op left right = do
+  a <- coerceToFloat left
+  b <- coerceToFloat right
+  FloatLit <$> floatArith op a b
+
+intArith :: BinOp -> Int -> Int -> Maybe Int
+intArith OpDiv a b | b /= 0 = Just (a `quot` b)
+intArith OpMod a b | b /= 0 = Just (a `mod` b)
+intArith OpPow a b | b >= 0 = Just (a ^ b)
+intArith op a b             = numArith op a b
+
+floatArith :: BinOp -> Double -> Double -> Maybe Double
+floatArith OpDiv a b | b /= 0 = Just (a / b)
+floatArith OpMod a b | b /= 0 = Just (a `mod'` b)
+floatArith OpPow a b          = Just (a ** b)
+floatArith op a b             = numArith op a b
+
+numArith :: Num a => BinOp -> a -> a -> Maybe a
+numArith OpAdd a b = Just (a + b)
+numArith OpSub a b = Just (a - b)
+numArith OpMul a b = Just (a * b)
+numArith _ _ _     = Nothing
+
+literalToTokenClass :: Literal -> TokenClass
+literalToTokenClass (IntLit n)    = IntLiteral n
+literalToTokenClass (FloatLit d)  = FloatLiteral d
+literalToTokenClass (StringLit s) = StringLiteral s
+literalToTokenClass (BoolLit b)   = BoolLiteral b
+
+tokenClassToLiteral :: TokenClass -> Maybe Literal
+tokenClassToLiteral (IntLiteral n)    = Just (IntLit n)
+tokenClassToLiteral (FloatLiteral d)  = Just (FloatLit d)
+tokenClassToLiteral (StringLiteral s) = Just (StringLit s)
+tokenClassToLiteral (BoolLiteral b)   = Just (BoolLit b)
+tokenClassToLiteral _                 = Nothing
 
 evalExpr :: Expr -> Parser CorbieType
 evalExpr (LitExpr (IntLit _))    = return TInt
