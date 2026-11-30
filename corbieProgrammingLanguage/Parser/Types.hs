@@ -3,7 +3,7 @@ module Parser.Types where
 import Scanner
 import Text.Parsec (ParsecT)
 
-type SymbolTable = [(Token, Token)]
+type SymbolTable = [(Token, Token, Bool)]
 
 data ListShape
   = ShapeKnown [Int]
@@ -29,7 +29,6 @@ data ParserState = ParserState
   , scopeStack   :: [String]
   , scopeCounter :: Int
   , varTypes     :: [(String, CorbieType)]
-  , consts       :: [(String, Bool)]
   , funcSigs     :: [(String, (Int, Maybe Int, CorbieType))]
   , inFunction   :: Bool
   } deriving (Eq, Show)

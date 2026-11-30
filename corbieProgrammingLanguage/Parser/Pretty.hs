@@ -101,10 +101,10 @@ prettySymbolTable [] = "Symbol table: (empty)"
 prettySymbolTable symbols =
   "Symbol table:\n" ++ unlines (map prettySymbol symbols)
   where
-    prettySymbol (Token _ (Identifier name), Token _ value) =
-      "  " ++ name ++ " = " ++ prettyTokenClass value
-    prettySymbol (Token _ name, Token _ value) =
-      "  " ++ prettyTokenClass name ++ " = " ++ prettyTokenClass value
+    prettySymbol (Token _ name, Token _ value, isConst) =
+      "  " ++ prettyTokenClass name ++ constTag isConst ++ " = " ++ prettyTokenClass value
+    constTag True  = " [const]"
+    constTag False = ""
 
 prettyTokenClass :: TokenClass -> String
 prettyTokenClass tokenClass = case tokenClass of

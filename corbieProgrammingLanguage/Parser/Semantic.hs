@@ -38,23 +38,23 @@ liftEitherState :: Either String ParserState -> Parser ()
 liftEitherState (Left err)   = semanticError err
 liftEitherState (Right newS) = modifyState (const newS)
 
-declareSymbol :: Token -> Token -> CorbieType -> Maybe Bool -> Parser ()
-declareSymbol nameTok valTok typ mConstZero = do
+declareSymbol :: Token -> Token -> CorbieType -> Bool -> Parser ()
+declareSymbol nameTok valTok typ isConst = do
   st <- getState
-  liftEitherState (insertScopedSymbol nameTok valTok typ mConstZero st)
+  liftEitherState (insertScopedSymbol nameTok valTok typ isConst st)
 
 declareParam :: Token -> Token -> Parser ()
-declareParam paramTok defTok = declareSymbol paramTok defTok TDynamic Nothing
+declareParam paramTok defTok = declareSymbol paramTok defTok TDynamic False
 
 declareModel :: Token -> Token -> Parser ()
 declareModel nameTok modelTok =
-  declareSymbol nameTok modelTok (TModel (rawTokName nameTok)) Nothing
+  declareSymbol nameTok modelTok (TModel (rawTokName nameTok)) False
 
 declareEnum :: Token -> Token -> [Token] -> Parser ()
 declareEnum nameTok enumTok members = do
   let enumT = TEnum (rawTokName nameTok)
-  declareSymbol nameTok enumTok enumT (Just False)
-  mapM_ (\m -> declareSymbol m enumTok enumT (Just False)) members
+  declareSymbol nameTok enumTok enumT True
+  mapM_ (\m -> declareSymbol m enumTok enumT True) members
 
 declareFunc :: Token -> Token -> [Token] -> Parser ()
 declareFunc nameTok defTok params = do
@@ -63,39 +63,29 @@ declareFunc nameTok defTok params = do
   st <- getState
   let scope    = currentScopeName st
       scopedFn = scopedName scope fnName
-  case insertScopedSymbol nameTok defTok TDynamic Nothing st of
+  case insertScopedSymbol nameTok defTok TDynamic False st of
     Left err -> semanticError err
     Right st' -> do
       let newSigs = upsertAssoc scopedFn (arity, Just arity, TDynamic) (funcSigs st')
       modifyState (const (st' { funcSigs = newSigs }))
 
-declareConst :: Token -> Expr -> Maybe Token -> Parser ()
-declareConst nameTok valExpr mConstIdTok = do
-  (typ, isZero) <- checkConstExpr valExpr
-  let valTok = case valExpr of
-        LitExpr (IntLit n)    -> Token (tokPos nameTok) (IntLiteral n)
-        LitExpr (FloatLit n)  -> Token (tokPos nameTok) (FloatLiteral n)
-        LitExpr (StringLit s) -> Token (tokPos nameTok) (StringLiteral s)
-        LitExpr (BoolLit b)   -> Token (tokPos nameTok) (BoolLiteral b)
-        _ -> case mConstIdTok of
-               Just t  -> t
-               Nothing -> Token (tokPos nameTok) Const
-  declareSymbol nameTok valTok typ (Just isZero)
+declareConst :: Token -> Expr -> Token -> Parser ()
+declareConst nameTok valExpr valTok = do
+  (typ, resolvedTok) <- checkConstExpr valExpr valTok
+  declareSymbol nameTok resolvedTok typ True
 
-checkConstExpr :: Expr -> Parser (CorbieType, Bool)
-checkConstExpr (LitExpr (IntLit n))    = return (TInt, n == 0)
-checkConstExpr (LitExpr (FloatLit n))  = return (TFloat, n == 0.0)
-checkConstExpr (LitExpr (StringLit _)) = return (TString, False)
-checkConstExpr (LitExpr (BoolLit _))   = return (TBool, False)
-checkConstExpr (VarExpr (SimpleVar refName)) = do
+checkConstExpr :: Expr -> Token -> Parser (CorbieType, Token)
+checkConstExpr lit@(LitExpr _) valTok = do
+  typ <- evalExpr lit
+  return (typ, valTok)
+checkConstExpr (VarExpr (SimpleVar refName)) _ = do
   st <- getState
   case symtable_lookup_scoped refName st of
     Nothing -> semanticError ("undeclared constant '" ++ refName ++ "'")
-    Just (key, _) ->
-      case lookup key (consts st) of
-        Just isZero -> return (lookupTypeOrDyn key st, isZero)
-        Nothing     -> semanticError ("constant initializer '" ++ refName ++ "' is not a constant")
-checkConstExpr _ = semanticError "constant must be initialized with a literal or another constant"
+    Just (key, (_, refValTok, isConst))
+      | isConst   -> return (lookupTypeOrDyn key st, refValTok)
+      | otherwise -> semanticError ("constant initializer '" ++ refName ++ "' is not a constant")
+checkConstExpr _ _ = semanticError "constant must be initialized with a literal or another constant"
 
 lookupTypeOrDyn :: String -> ParserState -> CorbieType
 lookupTypeOrDyn key st = case lookup key (varTypes st) of
@@ -381,7 +371,7 @@ checkAssign baseTok var op rhsExpr = do
           case op of
             OpAssign -> do
               stNow <- getState
-              liftEitherState (insertScopedSymbol baseTok valTok rhsType Nothing stNow)
+              liftEitherState (insertScopedSymbol baseTok valTok rhsType False stNow)
             _ -> semanticError ("undeclared variable '" ++ baseName ++ "' in compound assignment")
 
 checkCompoundCompat :: AssignOp -> CorbieType -> CorbieType -> Parser ()
@@ -422,7 +412,7 @@ evalExpr (ListCompExpr valExpr varName srcExpr mCond) = do
       let alexP  = AlexPn 0 (sourceLine pos) (sourceColumn pos)
           varTok = Token alexP (Identifier varName)
           inTok  = Token alexP In
-      declareSymbol varTok inTok TDynamic Nothing
+      declareSymbol varTok inTok TDynamic False
       _ <- evalExpr valExpr
       case mCond of
         Nothing   -> return ()

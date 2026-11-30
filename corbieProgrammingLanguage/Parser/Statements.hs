@@ -120,7 +120,7 @@ forIn = do
     then semanticError ("'for ... in' source must be iterable, got " ++ show srcType)
     else do
       modifyState (enterAnonScope "for")
-      declareSymbol variable inTok TDynamic Nothing
+      declareSymbol variable inTok TDynamic False
       body <- blockStatements
       modifyState exitScope
       return (ForInStmt (tokenName variable) source body)
@@ -170,17 +170,17 @@ constDeclStmt = do
   constToken
   nameTok <- idToken
   assignToken
-  (value, mIdTok) <- constValParser
-  declareConst nameTok value mIdTok
+  (value, valTok) <- constValParser
+  declareConst nameTok value valTok
   return (ConstDeclStmt (tokenName nameTok) value)
 
-constValParser :: Parser (Expr, Maybe Token)
+constValParser :: Parser (Expr, Token)
 constValParser = choice
-  [ do t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit n), Just t)
-  , do t@(Token _ (FloatLiteral n)) <- floatToken; return (LitExpr (FloatLit n), Just t)
-  , do t@(Token _ (StringLiteral s)) <- stringToken; return (LitExpr (StringLit s), Just t)
-  , do t@(Token _ (BoolLiteral b)) <- boolToken; return (LitExpr (BoolLit b), Just t)
-  , do t <- idToken; return (VarExpr (SimpleVar (tokenName t)), Just t)
+  [ do t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit n), t)
+  , do t@(Token _ (FloatLiteral n)) <- floatToken; return (LitExpr (FloatLit n), t)
+  , do t@(Token _ (StringLiteral s)) <- stringToken; return (LitExpr (StringLit s), t)
+  , do t@(Token _ (BoolLiteral b)) <- boolToken; return (LitExpr (BoolLit b), t)
+  , do t <- idToken; return (VarExpr (SimpleVar (tokenName t)), t)
   ]
 
 modelDefStmt :: Parser Stmt

@@ -9,7 +9,6 @@ initialParserState = ParserState
   , scopeStack   = ["global"]
   , scopeCounter = 0
   , varTypes     = []
-  , consts       = []
   , funcSigs     = []
   , inFunction   = False
   }
@@ -49,50 +48,52 @@ exitScope st = case scopeStack st of
   []                  -> st { scopeStack = ["global"] }
   _                   -> st
 
-symtable_lookup :: Token -> SymbolTable -> Maybe (Token, Token)
+symtable_lookup :: Token -> SymbolTable -> Maybe (Token, Token, Bool)
 symtable_lookup _ [] = Nothing
-symtable_lookup token1@(Token _ c1) ((token2@(Token _ c2), v2) : rest)
-  | c1 == c2  = Just (token2, v2)
+symtable_lookup token1@(Token _ c1) (entry@(Token _ c2, _, _) : rest)
+  | c1 == c2  = Just entry
   | otherwise = symtable_lookup token1 rest
 
-symtable_insert :: (Token, Token) -> SymbolTable -> Either String SymbolTable
-symtable_insert symbol table =
-  case symtable_lookup (fst symbol) table of
+symtable_insert :: (Token, Token, Bool) -> SymbolTable -> Either String SymbolTable
+symtable_insert symbol@(keyTok, _, _) table =
+  case symtable_lookup keyTok table of
     Just _  -> Left "variable already declared"
     Nothing -> Right (symbol : table)
 
+-- | Troca o valor da entrada, preservando a flag isConst que ela ja tinha.
 symtable_update :: (Token, Token) -> SymbolTable -> Either String SymbolTable
 symtable_update _ [] = Left "variable not found"
-symtable_update (token1@(Token _ c1), v1) ((token2@(Token _ c2), v2) : rest)
-  | c1 == c2  = Right ((token1, v1) : rest)
+symtable_update (token1@(Token _ c1), v1) (entry@(Token _ c2, _, isConst) : rest)
+  | c1 == c2  = Right ((token1, v1, isConst) : rest)
   | otherwise = case symtable_update (token1, v1) rest of
       Left err  -> Left err
-      Right xs  -> Right ((token2, v2) : xs)
+      Right xs  -> Right (entry : xs)
 
 symtable_remove :: Token -> SymbolTable -> Either String SymbolTable
 symtable_remove _ [] = Left "variable not found"
-symtable_remove token1@(Token _ c1) ((token2@(Token _ c2), v2) : rest)
+symtable_remove token1@(Token _ c1) (entry@(Token _ c2, _, _) : rest)
   | c1 == c2  = Right rest
   | otherwise = case symtable_remove token1 rest of
       Left err -> Left err
-      Right xs -> Right ((token2, v2) : xs)
+      Right xs -> Right (entry : xs)
 
-symtable_lookup_scoped :: String -> ParserState -> Maybe (String, (Token, Token))
+lookupByKey :: String -> ParserState -> Maybe (Token, Token, Bool)
+lookupByKey key st = symtable_lookup (Token (AlexPn 0 0 0) (Identifier key)) (symTable st)
+
+symtable_lookup_scoped :: String -> ParserState -> Maybe (String, (Token, Token, Bool))
 symtable_lookup_scoped name st = go (scopeStack st)
   where
     go [] = Nothing
     go (scope : outer) =
       let key = scopedName scope name
-          dummyTok = Token (AlexPn 0 0 0) (Identifier key)
-      in case symtable_lookup dummyTok (symTable st) of
+      in case lookupByKey key st of
            Just entry -> Just (key, entry)
            Nothing    -> go outer
 
-lookupInCurrentScope :: String -> ParserState -> Maybe (String, (Token, Token))
+lookupInCurrentScope :: String -> ParserState -> Maybe (String, (Token, Token, Bool))
 lookupInCurrentScope name st =
   let key = scopedName (currentScopeName st) name
-      dummyTok = Token (AlexPn 0 0 0) (Identifier key)
-  in case symtable_lookup dummyTok (symTable st) of
+  in case lookupByKey key st of
        Just entry -> Just (key, entry)
        Nothing    -> Nothing
 
@@ -103,28 +104,26 @@ upsertAssoc k v ((k', v') : rest)
   | otherwise = (k', v') : upsertAssoc k v rest
 
 isConstKey :: String -> ParserState -> Bool
-isConstKey key st = case lookup key (consts st) of
-  Just _  -> True
-  Nothing -> False
+isConstKey key st = case lookupByKey key st of
+  Just (_, _, isConst) -> isConst
+  Nothing              -> False
 
 isConstZero :: String -> ParserState -> Bool
-isConstZero key st = case lookup key (consts st) of
-  Just True -> True
-  _         -> False
+isConstZero key st = case lookupByKey key st of
+  Just (_, Token _ (IntLiteral 0), True)     -> True
+  Just (_, Token _ (FloatLiteral 0.0), True) -> True
+  _                                          -> False
 
-insertScopedSymbol :: Token -> Token -> CorbieType -> Maybe Bool -> ParserState -> Either String ParserState
-insertScopedSymbol nameTok valTok typ mConstZero st =
+insertScopedSymbol :: Token -> Token -> CorbieType -> Bool -> ParserState -> Either String ParserState
+insertScopedSymbol nameTok valTok typ isConst st =
   let scope = currentScopeName st
       key   = scopedName scope (rawTokName nameTok)
       sTok  = scopedToken scope nameTok
-  in case symtable_insert (sTok, valTok) (symTable st) of
+  in case symtable_insert (sTok, valTok, isConst) (symTable st) of
        Left err -> Left err
        Right newTbl -> Right st
          { symTable = newTbl
          , varTypes = upsertAssoc key typ (varTypes st)
-         , consts   = case mConstZero of
-                        Just isZero -> upsertAssoc key isZero (consts st)
-                        Nothing     -> consts st
          }
 
 updateScopedSymbol :: String -> Token -> Token -> CorbieType -> ParserState -> Either String ParserState

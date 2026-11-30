@@ -193,11 +193,10 @@ class Parser:
     def __init__(self, tokens):
         self.tokens = tokens
         self.pos = 0
-        self.symtable = []          # [(Token(..., 'escopo#nome'), Token)]
+        self.symtable = []          # [(Token(..., 'escopo#nome'), Token valor, is_const)]
         self.scope_stack = ["global"]
         self.scope_counter = 0
         self.var_types = {}
-        self.consts = {}            # {key: is_zero}
         self.func_sigs = dict(BUILTINS)
         self.in_function = False
 
@@ -241,32 +240,47 @@ class Parser:
         elif not self.scope_stack:
             self.scope_stack = ["global"]
 
+    def lookup_by_key(self, key):
+        for entry in self.symtable:
+            if entry[0].val == key:
+                return entry
+        return None
+
     def symtable_lookup_scoped(self, name):
         for scope in self.scope_stack:
             key = f"{scope}#{name}"
-            for t1, t2 in self.symtable:
-                if t1.val == key:
-                    return (key, (t1, t2))
+            entry = self.lookup_by_key(key)
+            if entry:
+                return (key, entry)
         return None
 
-    def symtable_insert_scoped(self, name_tok, val_tok, typ="TDynamic", is_const=False, is_zero=False):
+    def is_const_key(self, key):
+        entry = self.lookup_by_key(key)
+        return entry is not None and entry[2]
+
+    def is_const_zero(self, key):
+        # Apenas constantes contam: uma variavel valendo 0 ainda pode ser reatribuida.
+        entry = self.lookup_by_key(key)
+        if entry is None or not entry[2]:
+            return False
+        val_tok = entry[1]
+        return val_tok.cls in ('IntLiteral', 'FloatLiteral') and val_tok.val == 0
+
+    def symtable_insert_scoped(self, name_tok, val_tok, typ="TDynamic", is_const=False):
         scope = self.current_scope()
         key = f"{scope}#{name_tok.val}"
-        for t1, _ in self.symtable:
-            if t1.val == key:
-                raise SemanticError(f"variable already declared: {key}")
+        if self.lookup_by_key(key):
+            raise SemanticError(f"variable already declared: {key}")
         scoped_tok = Token(name_tok.pos, 'Identifier', key)
-        self.symtable.insert(0, (scoped_tok, val_tok))
+        self.symtable.insert(0, (scoped_tok, val_tok, is_const))
         self.var_types[key] = typ
-        if is_const:
-            self.consts[key] = is_zero
         return key
 
     def symtable_update_scoped(self, key, name_tok, val_tok, typ):
         scoped_tok = Token(name_tok.pos, 'Identifier', key)
-        for idx, (t1, _) in enumerate(self.symtable):
+        for idx, (t1, _, is_const) in enumerate(self.symtable):
             if t1.val == key:
-                self.symtable[idx] = (scoped_tok, val_tok)
+                self.symtable[idx] = (scoped_tok, val_tok, is_const)
                 self.var_types[key] = typ
                 return
         raise SemanticError(f"variable not found: {key}")
@@ -335,26 +349,26 @@ class Parser:
         self.expect('Assign')
         e, val_tok = self.parse_const_val()
         self.expect('SemiColon')
-        typ, is_zero = self.check_const_expr(e)
-        self.symtable_insert_scoped(name_tok, val_tok, typ=typ, is_const=True, is_zero=is_zero)
+        typ, resolved_tok = self.check_const_expr(e, val_tok)
+        self.symtable_insert_scoped(name_tok, resolved_tok, typ=typ, is_const=True)
         return ('ConstDecl', name_tok.val, e)
 
-    def check_const_expr(self, e):
+    def check_const_expr(self, e, val_tok):
+        # Uma constante inicializada por outra herda o token de valor dela.
         kind = e[0]
         if kind == 'LitExpr':
-            cls, val = e[1]
+            cls, _ = e[1]
             typ = {'IntLiteral': 'TInt', 'FloatLiteral': 'TFloat', 'StringLiteral': 'TString', 'BoolLiteral': 'TBool'}[cls]
-            is_zero = (cls in ('IntLiteral', 'FloatLiteral') and val == 0)
-            return (typ, is_zero)
+            return (typ, val_tok)
         if kind == 'VarExpr' and e[1][0] == 'SimpleVar':
             ref = e[1][1]
             found = self.symtable_lookup_scoped(ref)
             if not found:
                 raise SemanticError(f"undeclared constant '{ref}'")
-            key, _ = found
-            if key not in self.consts:
+            key, (_, ref_val_tok, is_const) = found
+            if not is_const:
                 raise SemanticError(f"constant initializer '{ref}' is not a constant")
-            return (self.var_types.get(key, 'TDynamic'), self.consts[key])
+            return (self.var_types.get(key, 'TDynamic'), ref_val_tok)
         raise SemanticError("constant must be initialized with a literal or another constant")
 
     def parse_const_val(self):
@@ -513,7 +527,7 @@ class Parser:
         if v[0] == 'IndexVar':
             key, _ = self.check_var_chain(v)
             base_t = self.var_types.get(key, 'TDynamic')
-            if key in self.consts:
+            if self.is_const_key(key):
                 raise SemanticError(f"cannot mutate constant '{base_tok.val}'")
             if base_t == 'TString':
                 raise SemanticError(f"strings are immutable and cannot be assigned by index ('{base_tok.val}')")
@@ -523,7 +537,7 @@ class Parser:
         found = self.symtable_lookup_scoped(base_tok.val)
         if found:
             key, _ = found
-            if key in self.consts:
+            if self.is_const_key(key):
                 raise SemanticError(f"cannot assign to constant '{base_tok.val}'")
             cur_type = self.var_types.get(key, 'TDynamic')
             if op == 'Assign':
@@ -781,7 +795,7 @@ class Parser:
             return self.is_zero_expr(expr_node[2])
         if expr_node[0] == 'VarExpr' and expr_node[1][0] == 'SimpleVar':
             found = self.symtable_lookup_scoped(expr_node[1][1])
-            if found and self.consts.get(found[0], False):
+            if found and self.is_const_zero(found[0]):
                 return True
         return False
 
@@ -1106,7 +1120,7 @@ print(f"Total top-level AST nodes: {len(ast1)}")
 print("Symbol Table (escopo#nome) for quickSortV1:")
 for s in p1.symtable:
     print(f"  {s[0]} -> {s[1]}")
-v1_keys = {t1.val for t1, _ in p1.symtable}
+v1_keys = {t1.val for t1, _, _ in p1.symtable}
 assert "global.quicksort_1#lista" in v1_keys and "global.quicksort_1#pivo" in v1_keys
 assert "global.quicksort_1.lc_2#x" in v1_keys and "global.quicksort_1.lc_3#x" in v1_keys
 assert "global#entrada" in v1_keys and "global#intercala_1" in v1_keys
@@ -1120,7 +1134,7 @@ print(f"Total top-level AST nodes: {len(ast2)}")
 print("Symbol Table (escopo#nome) for quickSortV2:")
 for s in p2.symtable:
     print(f"  {s[0]} -> {s[1]}")
-v2_keys = {t1.val for t1, _ in p2.symtable}
+v2_keys = {t1.val for t1, _, _ in p2.symtable}
 assert "global.quicksort_2#arr" in v2_keys and "global.mergesort_2#arr" in v2_keys and "global#main" in v2_keys
 assert "global.quicksort_2.if_1.for_2#j" in v2_keys
 assert "global.quicksort_2.if_1.for_2.if_3#temp" in v2_keys
@@ -1295,12 +1309,16 @@ test_cases = [
     """)
 ]
 
+def const_zero_flags(p):
+    """{chave: is_zero} das entradas marcadas como constantes na tabela."""
+    return {t1.val: p.is_const_zero(t1.val) for t1, _, is_const in p.symtable if is_const}
+
 for name, code in test_cases:
     try:
         toks = scan(code)
         p = Parser(toks)
         ast = p.parse_program()
-        keys = {t1.val for t1, _ in p.symtable}
+        keys = {t1.val for t1, _, _ in p.symtable}
         if name == "Consecutive list comprehensions isolated scope":
             assert p.symtable_lookup_scoped("x") is None
             assert "global.lc_1#x" in keys and "global.lc_2#x" in keys
@@ -1321,14 +1339,14 @@ for name, code in test_cases:
             assert "global.f1#helper" in keys and "global.f1.helper#x" in keys
             assert "global.f2#helper" in keys and "global.f2.helper#x" in keys
         elif name == "Const zero shadowed by non-zero const in inner scope":
-            assert p.consts == {
+            assert const_zero_flags(p) == {
                 "global#Z": True,
                 "global#Z2": True,
                 "global#NONZ": False,
                 "global.safe#Z": False,
             }
         elif name == "Enum single member":
-            assert p.consts == {"global#Single": False, "global#OnlyOne": False}
+            assert const_zero_flags(p) == {"global#Single": False, "global#OnlyOne": False}
         elif name == "Nested same-name function shadows outer signature":
             assert "global#f" in keys and "global.f#a" in keys
             assert "global.f#f" in keys and "global.f.f#a" in keys and "global.f.f#b" in keys
@@ -1339,9 +1357,9 @@ for name, code in test_cases:
             assert "global.work.for_1#i" in keys
             assert "global.work.for_1.for_2#j" in keys
         elif name == "Const in sibling if/else blocks with different zero flags":
-            assert p.consts == {"global.branch.if_1#D": True, "global.branch.else_2#D": False}
+            assert const_zero_flags(p) == {"global.branch.if_1#D": True, "global.branch.else_2#D": False}
         elif name == "Outer zero const shadowed by param and list comprehension":
-            assert p.consts == {"global#Z": True}
+            assert const_zero_flags(p) == {"global#Z": True}
             assert "global.use_param#Z" in keys and "global.lc_1#Z" in keys
         elif name == "Nested list comprehensions inside function":
             assert "global.flatten_like.lc_1#row" in keys
