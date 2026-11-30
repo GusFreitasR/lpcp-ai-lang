@@ -170,36 +170,38 @@ print(f"quickSortV2 tokens scanned: {len(v2_toks)}")
 class SemanticError(Exception):
     pass
 
+class RuntimeEvalError(Exception):
+    pass
+
 BUILTINS = {
-    "input":     (0, 1, "TDynamic"),
-    "len":       (1, 1, "TInt"),
-    "split":     (2, 2, ("TList", "ShapeUnknown")),
-    "zeros":     (1, None, ("TList", "ShapeUnknown")),
-    "ones":      (1, None, ("TList", "ShapeUnknown")),
-    "reshape":   (2, 2, ("TList", "ShapeUnknown")),
-    "dot":       (2, 2, "TDynamic"),
-    "to_int":    (1, 1, "TInt"),
-    "to_float":  (1, 1, "TFloat"),
-    "to_string": (1, 1, "TString"),
-    "to_bool":   (1, 1, "TBool"),
-    "int":       (1, 1, "TInt"),
-    "float":     (1, 1, "TFloat"),
-    "str":       (1, 1, "TString"),
-    "bool":      (1, 1, "TBool"),
+    "input":     ((0, 1), "TDynamic"),
+    "len":       ((1, 1), "TInt"),
+    "split":     ((2, 2), ("TList", "ShapeUnknown")),
+    "zeros":     ((1, None), ("TList", "ShapeUnknown")),
+    "ones":      ((1, None), ("TList", "ShapeUnknown")),
+    "reshape":   ((2, 2), ("TList", "ShapeUnknown")),
+    "dot":       ((2, 2), "TDynamic"),
+    "to_int":    ((1, 1), "TInt"),
+    "to_float":  ((1, 1), "TFloat"),
+    "to_string": ((1, 1), "TString"),
+    "to_bool":   ((1, 1), "TBool"),
+    "int":       ((1, 1), "TInt"),
+    "float":     ((1, 1), "TFloat"),
+    "str":       ((1, 1), "TString"),
+    "bool":      ((1, 1), "TBool"),
 }
 
-# Parser + Semantic Analyzer mimicking Parsec combinators and ParserState
+# Parser + Semantic Analyzer mimicking Parsec combinators and ParserState (6 fields)
 class Parser:
     def __init__(self, tokens):
         self.tokens = tokens
         self.pos = 0
-        self.symtable = []          # [(Token(..., 'escopo#nome'), Token)]
+        self.symtable = []          # [(Token(..., 'escopo#nome'), Token, is_const)]
         self.scope_stack = ["global"]
         self.scope_counter = 0
         self.var_types = {}
-        self.consts = {}            # {key: is_zero}
-        self.func_sigs = dict(BUILTINS)
-        self.in_function = False
+        self.func_sigs = dict(BUILTINS)   # {key: ((min_args, max_args), ret_type)}
+        self.func_return = None     # None = outside func; (None,) = inside func no return expr; (typ,) = inferred return type
 
     def current(self):
         if self.pos < len(self.tokens):
@@ -244,29 +246,46 @@ class Parser:
     def symtable_lookup_scoped(self, name):
         for scope in self.scope_stack:
             key = f"{scope}#{name}"
-            for t1, t2 in self.symtable:
-                if t1.val == key:
-                    return (key, (t1, t2))
+            for entry in self.symtable:
+                if entry[0].val == key:
+                    return (key, entry)
         return None
 
-    def symtable_insert_scoped(self, name_tok, val_tok, typ="TDynamic", is_const=False, is_zero=False):
+    def lookup_by_key(self, key):
+        for entry in self.symtable:
+            if entry[0].val == key:
+                return entry
+        return None
+
+    def is_const_key(self, key):
+        entry = self.lookup_by_key(key)
+        return bool(entry and entry[2])
+
+    def is_zero_token(self, tok):
+        return tok.cls in ('IntLiteral', 'FloatLiteral') and tok.val == 0
+
+    def is_const_zero_key(self, key):
+        entry = self.lookup_by_key(key)
+        return bool(entry and entry[2] and self.is_zero_token(entry[1]))
+
+    def symtable_insert_scoped(self, name_tok, val_tok, typ="TDynamic", is_const=False):
         scope = self.current_scope()
         key = f"{scope}#{name_tok.val}"
-        for t1, _ in self.symtable:
+        for t1, _, _ in self.symtable:
             if t1.val == key:
-                raise SemanticError(f"variable already declared: {key}")
+                raise SemanticError(f"Semantic error at {name_tok.pos}: variable already declared: {key}")
         scoped_tok = Token(name_tok.pos, 'Identifier', key)
-        self.symtable.insert(0, (scoped_tok, val_tok))
+        self.symtable.insert(0, (scoped_tok, val_tok, is_const))
         self.var_types[key] = typ
-        if is_const:
-            self.consts[key] = is_zero
         return key
 
     def symtable_update_scoped(self, key, name_tok, val_tok, typ):
-        scoped_tok = Token(name_tok.pos, 'Identifier', key)
-        for idx, (t1, _) in enumerate(self.symtable):
+        for idx, (t1, _, is_const) in enumerate(self.symtable):
             if t1.val == key:
-                self.symtable[idx] = (scoped_tok, val_tok)
+                if is_const:
+                    raise SemanticError(f"cannot overwrite constant symbol: {key}")
+                # Preserve original declaration key token t1
+                self.symtable[idx] = (t1, val_tok, False)
                 self.var_types[key] = typ
                 return
         raise SemanticError(f"variable not found: {key}")
@@ -274,24 +293,52 @@ class Parser:
     def parse_program(self):
         stmts = []
         while self.current() is not None:
+            if self.current().cls == 'CloseBrace':
+                raise SyntaxError(f"Syntax error at {self.current().pos}: unexpected '}}' without matching '{{'")
             stmts.append(self.parse_stmt())
         return stmts
 
-    def parse_block_stmts(self):
-        self.expect('OpenBrace')
+    def expect_semicolon_for(self, start_tok):
+        if self.match('SemiColon'):
+            return
+        cur = self.current()
+        if cur is None:
+            raise SyntaxError(f"Syntax error at {start_tok.pos}: missing ';' at end of statement")
+        raise SyntaxError(f"Syntax error at {start_tok.pos}: missing ';' before {cur}")
+
+    def expect_open_brace(self, ctx, hdr_tok):
+        tok = self.match('OpenBrace')
+        if tok:
+            return tok
+        cur = self.current()
+        if cur is None:
+            raise SyntaxError(f"Syntax error at {hdr_tok.pos}: missing '{{' to open {ctx}")
+        raise SyntaxError(f"Syntax error at {hdr_tok.pos}: missing '{{' to open {ctx} (found {cur})")
+
+    def expect_close_brace(self, ctx, open_tok):
+        tok = self.match('CloseBrace')
+        if tok:
+            return tok
+        cur = self.current()
+        if cur is None:
+            raise SyntaxError(f"Syntax error at {open_tok.pos}: missing '}}' to close {ctx} opened at {open_tok.pos}")
+        raise SyntaxError(f"Syntax error at {cur.pos}: missing '}}' to close {ctx} opened at {open_tok.pos} (found {cur})")
+
+    def parse_block_stmts(self, ctx="block", hdr_tok=None):
+        open_tok = self.expect_open_brace(ctx, hdr_tok or self.current() or Token("EOF", "EOF"))
         stmts = []
         while self.current() and self.current().cls != 'CloseBrace':
             stmts.append(self.parse_stmt())
-        self.expect('CloseBrace')
+        self.expect_close_brace(ctx, open_tok)
         return stmts
 
-    def parse_scoped_block(self, prefix):
-        self.expect('OpenBrace')
+    def parse_scoped_block(self, prefix, ctx="block", hdr_tok=None):
+        open_tok = self.expect_open_brace(ctx, hdr_tok or self.current() or Token("EOF", "EOF"))
         self.enter_anon_scope(prefix)
         stmts = []
         while self.current() and self.current().cls != 'CloseBrace':
             stmts.append(self.parse_stmt())
-        self.expect('CloseBrace')
+        self.expect_close_brace(ctx, open_tok)
         self.exit_scope()
         return stmts
 
@@ -322,39 +369,40 @@ class Parser:
             next_tok = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
             if tok.cls == 'Identifier' and next_tok and next_tok.cls == 'OpenParen':
                 fc = self.parse_func_call()
-                self.expect('SemiColon')
+                self.expect_semicolon_for(tok)
                 self.check_func_call(fc[1], fc[2])
                 return ('FuncCallStmt', fc)
             assign = self.parse_assign()
-            self.expect('SemiColon')
+            self.expect_semicolon_for(tok)
             return ('AssignStmt', assign)
 
     def parse_const(self):
-        self.expect('Const')
+        const_tok = self.expect('Const')
         name_tok = self.expect('Identifier')
         self.expect('Assign')
         e, val_tok = self.parse_const_val()
-        self.expect('SemiColon')
-        typ, is_zero = self.check_const_expr(e)
-        self.symtable_insert_scoped(name_tok, val_tok, typ=typ, is_const=True, is_zero=is_zero)
+        self.expect_semicolon_for(const_tok)
+        typ, resolved_tok = self.check_const_expr(e, val_tok)
+        self.symtable_insert_scoped(name_tok, resolved_tok, typ=typ, is_const=True)
         return ('ConstDecl', name_tok.val, e)
 
-    def check_const_expr(self, e):
+    def check_const_expr(self, e, val_tok):
         kind = e[0]
         if kind == 'LitExpr':
-            cls, val = e[1]
+            cls, _ = e[1]
             typ = {'IntLiteral': 'TInt', 'FloatLiteral': 'TFloat', 'StringLiteral': 'TString', 'BoolLiteral': 'TBool'}[cls]
-            is_zero = (cls in ('IntLiteral', 'FloatLiteral') and val == 0)
-            return (typ, is_zero)
+            return (typ, val_tok)
         if kind == 'VarExpr' and e[1][0] == 'SimpleVar':
             ref = e[1][1]
             found = self.symtable_lookup_scoped(ref)
             if not found:
                 raise SemanticError(f"undeclared constant '{ref}'")
-            key, _ = found
-            if key not in self.consts:
+            key, (_, existing_val_tok, is_const) = found
+            if not is_const:
                 raise SemanticError(f"constant initializer '{ref}' is not a constant")
-            return (self.var_types.get(key, 'TDynamic'), self.consts[key])
+            if existing_val_tok.cls in ('Def', 'Model'):
+                raise SemanticError(f"constant initializer '{ref}' is a function/model, not a constant value")
+            return (self.var_types.get(key, 'TDynamic'), existing_val_tok)
         raise SemanticError("constant must be initialized with a literal or another constant")
 
     def parse_const_val(self):
@@ -370,20 +418,23 @@ class Parser:
     def parse_model(self):
         model_tok = self.expect('Model')
         name_tok = self.expect('Identifier')
-        self.symtable_insert_scoped(name_tok, model_tok, typ=f"TModel:{name_tok.val}")
+        self.symtable_insert_scoped(name_tok, model_tok, typ=f"TModel:{name_tok.val}", is_const=True)
+        prev_ret = self.func_return
+        self.func_return = None
         self.enter_named_scope(name_tok.val)
-        body = self.parse_block_stmts()
+        body = self.parse_block_stmts(f"model '{name_tok.val}'", model_tok)
         self.exit_scope()
+        self.func_return = prev_ret
         return ('ModelDef', name_tok.val, body)
 
     def parse_enum(self):
         enum_tok = self.expect('Enum')
         name_tok = self.expect('Identifier')
-        self.expect('OpenBrace')
+        open_tok = self.expect_open_brace(f"enum '{name_tok.val}'", enum_tok)
         members = [self.expect('Identifier')]
         while self.match('Comma'):
             members.append(self.expect('Identifier'))
-        self.expect('CloseBrace')
+        self.expect_close_brace(f"enum '{name_tok.val}'", open_tok)
         enum_t = f"TEnum:{name_tok.val}"
         self.symtable_insert_scoped(name_tok, enum_tok, typ=enum_t, is_const=True)
         for m in members:
@@ -402,46 +453,49 @@ class Parser:
         self.expect('CloseParen')
 
         scoped_fn = f"{self.current_scope()}#{name_tok.val}"
-        self.symtable_insert_scoped(name_tok, def_tok, typ="TDynamic")
-        arity = len(param_toks)
-        self.func_sigs[scoped_fn] = (arity, arity, "TDynamic")
+        self.symtable_insert_scoped(name_tok, def_tok, typ="TDynamic", is_const=True)
+        arity = (len(param_toks), len(param_toks))
+        self.func_sigs[scoped_fn] = (arity, "TDynamic")
 
-        prev_in_func = self.in_function
-        self.in_function = True
+        prev_ret = self.func_return
+        self.func_return = (None,)
         self.enter_named_scope(name_tok.val)
         for pt in param_toks:
-            self.symtable_insert_scoped(pt, def_tok, typ="TDynamic")
-        body = self.parse_block_stmts()
+            self.symtable_insert_scoped(pt, def_tok, typ="TDynamic", is_const=False)
+        body = self.parse_block_stmts(f"function '{name_tok.val}'", def_tok)
+        inferred_ret = self.func_return[0] if (self.func_return and self.func_return[0] is not None) else "TVoid"
+        self.func_sigs[scoped_fn] = (arity, inferred_ret)
         self.exit_scope()
-        self.in_function = prev_in_func
+        self.func_return = prev_ret
         return ('FuncDef', name_tok.val, [pt.val for pt in param_toks], body)
 
     def parse_if(self):
-        self.expect('If')
+        if_tok = self.expect('If')
         self.expect('OpenParen')
         cond = self.parse_logic_expr()
         self.expect('CloseParen')
         self.check_bool_condition('if', self.eval_expr(cond))
-        then_b = self.parse_scoped_block('if')
+        then_b = self.parse_scoped_block('if', 'if block', if_tok)
         else_b = None
-        if self.match('Else'):
+        else_tok = self.match('Else')
+        if else_tok:
             if self.current() and self.current().cls == 'If':
                 else_b = [self.parse_if()]
             else:
-                else_b = self.parse_scoped_block('else')
+                else_b = self.parse_scoped_block('else', 'else block', else_tok)
         return ('IfStmt', cond, then_b, else_b)
 
     def parse_while(self):
-        self.expect('While')
+        while_tok = self.expect('While')
         self.expect('OpenParen')
         cond = self.parse_logic_expr()
         self.expect('CloseParen')
         self.check_bool_condition('while', self.eval_expr(cond))
-        body = self.parse_scoped_block('while')
+        body = self.parse_scoped_block('while', 'while loop', while_tok)
         return ('WhileStmt', cond, body)
 
     def parse_for(self):
-        self.expect('For')
+        for_tok = self.expect('For')
         self.expect('OpenParen')
         t0 = self.current()
         t1 = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
@@ -455,42 +509,59 @@ class Parser:
                 raise SemanticError(f"'for ... in' source must be iterable, got {src_t}")
             self.enter_anon_scope('for')
             self.symtable_insert_scoped(var_tok, in_tok, typ="TDynamic")
-            body = self.parse_block_stmts()
+            body = self.parse_block_stmts('for-in loop', for_tok)
             self.exit_scope()
             return ('ForInStmt', var_tok.val, src, body)
         else:
             self.enter_anon_scope('for')
             init = self.parse_assign()
-            self.expect('SemiColon')
+            self.expect_semicolon_for(for_tok)
             cond = self.parse_logic_expr()
             self.check_bool_condition('for', self.eval_expr(cond))
-            self.expect('SemiColon')
+            self.expect_semicolon_for(for_tok)
             step = self.parse_assign()
             self.expect('CloseParen')
-            body = self.parse_block_stmts()
+            body = self.parse_block_stmts('for loop', for_tok)
             self.exit_scope()
             return ('ForStmt', init, cond, step, body)
 
+    def unify_return_types(self, t1, t2):
+        if t1 == t2:
+            return t1
+        if t1 == 'TDynamic' or t2 == 'TDynamic':
+            return 'TDynamic'
+        if self.is_numeric(t1) and self.is_numeric(t2):
+            return 'TFloat' if ('TFloat' in (t1, t2)) else 'TInt'
+        if self.is_list(t1) and self.is_list(t2):
+            return ('TList', 'ShapeUnknown')
+        raise SemanticError(f"inconsistent return types in function: {t1} and {t2}")
+
     def parse_return(self):
-        self.expect('Return')
+        ret_tok = self.expect('Return')
         val = None
         if self.current() and self.current().cls != 'SemiColon':
             val = self.parse_logic_expr()
-        self.expect('SemiColon')
-        if not self.in_function:
-            raise SemanticError("'return' statement not allowed outside of a function")
+        self.expect_semicolon_for(ret_tok)
+        if self.func_return is None:
+            raise SemanticError(f"Semantic error at {ret_tok.pos}: 'return' statement not allowed outside of a function")
         if val is not None:
-            self.eval_expr(val)
+            ret_t = self.eval_expr(val)
+            if ret_t == 'TVoid':
+                raise SemanticError(f"Semantic error at {ret_tok.pos}: cannot return a void expression")
+            prev_t = self.func_return[0]
+            unified = ret_t if prev_t is None else self.unify_return_types(prev_t, ret_t)
+            self.func_return = (unified,)
         return ('ReturnStmt', val)
 
     def parse_print(self):
-        if self.match('Print') is None:
-            id_t = self.expect('Identifier')
-            assert id_t.val == 'print'
+        p_tok = self.match('Print')
+        if p_tok is None:
+            p_tok = self.expect('Identifier')
+            assert p_tok.val == 'print'
         self.expect('OpenParen')
         e = self.parse_logic_expr()
         self.expect('CloseParen')
-        self.expect('SemiColon')
+        self.expect_semicolon_for(p_tok)
         self.eval_expr(e)
         return ('PrintStmt', e)
 
@@ -508,12 +579,28 @@ class Parser:
         return ('Assign', v, op, e)
 
     def check_assign(self, base_tok, v, op, rhs):
+        if op == 'DivAssign' and self.is_zero_expr(rhs):
+            raise SemanticError("division/modulo by zero")
         rhs_type = self.eval_expr(rhs)
-        val_tok = Token(base_tok.pos, op)
+        if rhs_type == 'TVoid':
+            raise SemanticError("cannot assign void expression")
+        if op == 'Assign':
+            if rhs[0] == 'IntLit':
+                val_tok = Token(base_tok.pos, 'IntLiteral', rhs[1])
+            elif rhs[0] == 'FloatLit':
+                val_tok = Token(base_tok.pos, 'FloatLiteral', rhs[1])
+            elif rhs[0] == 'StringLit':
+                val_tok = Token(base_tok.pos, 'StringLiteral', rhs[1])
+            elif rhs[0] == 'BoolLit':
+                val_tok = Token(base_tok.pos, 'BoolLiteral', rhs[1])
+            else:
+                val_tok = Token(base_tok.pos, op)
+        else:
+            val_tok = Token(base_tok.pos, op)
         if v[0] == 'IndexVar':
             key, _ = self.check_var_chain(v)
             base_t = self.var_types.get(key, 'TDynamic')
-            if key in self.consts:
+            if self.is_const_key(key):
                 raise SemanticError(f"cannot mutate constant '{base_tok.val}'")
             if base_t == 'TString':
                 raise SemanticError(f"strings are immutable and cannot be assigned by index ('{base_tok.val}')")
@@ -522,8 +609,12 @@ class Parser:
             return
         found = self.symtable_lookup_scoped(base_tok.val)
         if found:
-            key, _ = found
-            if key in self.consts:
+            key, (_, existing_val_tok, is_const) = found
+            if is_const:
+                if existing_val_tok.cls == 'Def':
+                    raise SemanticError(f"cannot assign to function '{base_tok.val}'")
+                if existing_val_tok.cls == 'Model':
+                    raise SemanticError(f"cannot assign to model '{base_tok.val}'")
                 raise SemanticError(f"cannot assign to constant '{base_tok.val}'")
             cur_type = self.var_types.get(key, 'TDynamic')
             if op == 'Assign':
@@ -535,7 +626,7 @@ class Parser:
         else:
             if op != 'Assign':
                 raise SemanticError(f"undeclared variable '{base_tok.val}' in compound assignment")
-            self.symtable_insert_scoped(base_tok, val_tok, typ=rhs_type)
+            self.symtable_insert_scoped(base_tok, val_tok, typ=rhs_type, is_const=False)
 
     def check_compound_compat(self, op, lt, rt):
         bin_map = {'PlusAssign': 'OpAdd', 'MinusAssign': 'OpSub', 'MultAssign': 'OpMul', 'DivAssign': 'OpDiv'}
@@ -563,7 +654,7 @@ class Parser:
         sig = self.lookup_func_sig(fn_name)
         if not sig:
             raise SemanticError(f"undeclared function '{fn_name}'")
-        min_a, max_a, ret_t = sig
+        (min_a, max_a), ret_t = sig
         if len(args) < min_a or (max_a is not None and len(args) > max_a):
             raise SemanticError(f"function '{fn_name}' arity mismatch: expected ({min_a}, {max_a}), got {len(args)}")
         arg_types = [self.eval_expr(a) for a in args]
@@ -667,6 +758,9 @@ class Parser:
                 if inner_t == 'TDict':
                     if idx_t not in ('TString', 'TDynamic'):
                         raise SemanticError(f"dictionary key must be string, got {idx_t}")
+                elif inner_t == 'TDynamic':
+                    if idx_t not in ('TString', 'TInt', 'TDynamic'):
+                        raise SemanticError(f"index on dynamic value must be string or int, got {idx_t}")
                 elif idx_t not in ('TInt', 'TDynamic'):
                     raise SemanticError(f"index must be int, got {idx_t}")
             else:
@@ -781,9 +875,12 @@ class Parser:
             return self.is_zero_expr(expr_node[2])
         if expr_node[0] == 'VarExpr' and expr_node[1][0] == 'SimpleVar':
             found = self.symtable_lookup_scoped(expr_node[1][1])
-            if found and self.consts.get(found[0], False):
+            if found and self.is_const_zero_key(found[0]):
                 return True
         return False
+
+    def is_neg_int_lit(self, expr_node):
+        return expr_node[0] == 'UnaryOp' and expr_node[1] == 'OpNeg' and expr_node[2][0] == 'IntLit' and expr_node[2][1] > 0
 
     def eval_expr(self, e):
         kind = e[0]
@@ -795,7 +892,10 @@ class Parser:
             return self.check_var_chain(e[1])[1]
         if kind == 'FuncCallExpr':
             _, fc = e
-            return self.check_func_call(fc[1], fc[2])
+            ret_t = self.check_func_call(fc[1], fc[2])
+            if ret_t == 'TVoid':
+                raise SemanticError(f"function '{fc[1]}' does not return a value and cannot be used in an expression")
+            return ret_t
         if kind == 'ListLit':
             return self.infer_list_type(e[1])
         if kind == 'DictLit':
@@ -803,13 +903,12 @@ class Parser:
                 self.eval_expr(val)
             return 'TDict'
         if kind == 'ListComp':
-            _, val_expr, var_name, src_expr, cond_expr = e
+            _, val_expr, var_tok, src_expr, cond_expr = e
             src_t = self.eval_expr(src_expr)
             if not self.is_iterable(src_t):
                 raise SemanticError(f"list comprehension source must be iterable, got {src_t}")
             self.enter_anon_scope('lc')
-            var_tok = Token("", 'Identifier', var_name)
-            in_tok = Token("", 'In')
+            in_tok = Token(var_tok.pos, 'In')
             self.symtable_insert_scoped(var_tok, in_tok, typ='TDynamic')
             self.eval_expr(val_expr)
             if cond_expr is not None:
@@ -832,6 +931,13 @@ class Parser:
                 self.check_numeric_matrix_expr(left)
                 self.check_numeric_matrix_expr(right)
                 return self.eval_matmul("@", self.eval_expr(left), self.eval_expr(right))
+            if op == 'OpPow':
+                lt = self.eval_expr(left)
+                rt = self.eval_expr(right)
+                base_t = self.eval_binary_type(op, lt, rt)
+                if base_t == 'TInt' and self.is_neg_int_lit(right):
+                    return 'TFloat'
+                return base_t
             if op in ('OpDiv', 'OpMod') and self.is_zero_expr(right):
                 raise SemanticError("division/modulo by zero")
             lt = self.eval_expr(left)
@@ -1059,7 +1165,7 @@ class Parser:
                     if self.match('If'):
                         cond = self.parse_logic_expr()
                     self.expect('CloseBracket')
-                    return ('ListComp', first, var_tok.val, src, cond)
+                    return ('ListComp', first, var_tok, src, cond)
             except Exception:
                 pass
             self.pos = save
@@ -1098,15 +1204,475 @@ class Parser:
 
         raise SyntaxError(f"Unexpected token in primary: {tok}")
 
+# ==================== RUNTIME EVALUATOR MIRRORING Parser/Evaluator.hs ====================
+class _ReturnSignal(Exception):
+    def __init__(self, value):
+        self.value = value
+
+class Evaluator:
+    def __init__(self, inputs=None):
+        self.inputs = list(inputs or [])
+        self.outputs = []
+
+    def coerce_int_to_float(self, n):
+        return float(n)
+
+    def render(self, v):
+        if v is None:
+            return "void"
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return str(v)
+        if isinstance(v, str):
+            return v
+        if isinstance(v, list):
+            return "[" + ", ".join(self.render(x) for x in v) + "]"
+        if isinstance(v, dict):
+            return "{" + ", ".join(f'"{k}": {self.render(val)}' for k, val in v.items()) + "}"
+        return str(v)
+
+    def execute_program(self, stmts):
+        frames = [{}]  # each frame: {name: ('var', val, is_const) | ('func', params, body, closure_frames)}
+        self.exec_stmts(frames, stmts)
+        return self.outputs
+
+    def lookup(self, frames, name):
+        for frame in frames:
+            if name in frame:
+                return frame, frame[name]
+        return None, None
+
+    def exec_stmts(self, frames, stmts):
+        for s in stmts:
+            self.exec_stmt(frames, s)
+
+    def exec_stmt(self, frames, s):
+        kind = s[0]
+        if kind == 'FuncDef':
+            _, name, params, body = s
+            frames[0][name] = ('func', params, body, list(frames))
+        elif kind == 'ModelDef':
+            _, name, body = s
+            mframes = [{}] + frames
+            self.exec_stmts(mframes, body)
+            frames[0][name] = ('var', name, True)
+        elif kind == 'EnumDef':
+            _, name, members = s
+            frames[0][name] = ('var', name, True)
+            for idx, m in enumerate(members):
+                frames[0][m] = ('var', idx, True)
+        elif kind == 'ConstDecl':
+            _, name, expr_node = s
+            val = self.eval_expr(frames, expr_node)
+            frames[0][name] = ('var', val, True)
+        elif kind == 'AssignStmt':
+            self.exec_assign(frames, s[1])
+        elif kind == 'FuncCallStmt':
+            self.eval_func_call(frames, s[1])
+        elif kind == 'PrintStmt':
+            val = self.eval_expr(frames, s[1])
+            self.outputs.append(self.render(val))
+        elif kind == 'ReturnStmt':
+            val = None if s[1] is None else self.eval_expr(frames, s[1])
+            raise _ReturnSignal(val)
+        elif kind == 'IfStmt':
+            _, cond, then_b, else_b = s
+            cval = self.eval_expr(frames, cond)
+            if not isinstance(cval, bool):
+                raise RuntimeEvalError(f"if condition must be bool, got {type(cval).__name__}")
+            if cval:
+                self.exec_stmts([{}] + frames, then_b)
+            elif else_b is not None:
+                self.exec_stmts([{}] + frames, else_b)
+        elif kind == 'WhileStmt':
+            _, cond, body = s
+            while True:
+                cval = self.eval_expr(frames, cond)
+                if not isinstance(cval, bool):
+                    raise RuntimeEvalError(f"while condition must be bool, got {type(cval).__name__}")
+                if not cval:
+                    break
+                self.exec_stmts([{}] + frames, body)
+        elif kind == 'ForStmt':
+            _, init_a, cond, step_a, body = s
+            fframes = [{}] + frames
+            self.exec_assign(fframes, init_a)
+            while True:
+                cval = self.eval_expr(fframes, cond)
+                if not isinstance(cval, bool):
+                    raise RuntimeEvalError(f"for condition must be bool, got {type(cval).__name__}")
+                if not cval:
+                    break
+                self.exec_stmts(fframes, body)
+                self.exec_assign(fframes, step_a)
+        elif kind == 'ForInStmt':
+            _, var_name, src_expr, body = s
+            src_val = self.eval_expr(frames, src_expr)
+            items = list(src_val.keys()) if isinstance(src_val, dict) else list(src_val)
+            for item in items:
+                iframes = [{}] + frames
+                iframes[0][var_name] = ('var', item, False)
+                self.exec_stmts(iframes, body)
+        else:
+            raise RuntimeEvalError(f"Unsupported statement: {kind}")
+
+    def root_var_name(self, v):
+        return v[1] if v[0] == 'SimpleVar' else self.root_var_name(v[1])
+
+    def exec_assign(self, frames, assign_node):
+        _, var, op, expr_node = assign_node
+        rhs = self.eval_expr(frames, expr_node)
+        if var[0] == 'SimpleVar':
+            name = var[1]
+            frame, binding = self.lookup(frames, name)
+            if binding is None:
+                if op != 'Assign':
+                    raise RuntimeEvalError(f"undeclared variable '{name}' in compound assignment")
+                frames[0][name] = ('var', rhs, False)
+            else:
+                if binding[0] == 'func':
+                    raise RuntimeEvalError(f"cannot assign to function '{name}'")
+                if binding[2]:
+                    raise RuntimeEvalError(f"cannot assign to constant '{name}'")
+                new_val = self.apply_assign_op(op, binding[1], rhs)
+                frame[name] = ('var', new_val, False)
+        else:
+            root = self.root_var_name(var)
+            _, rbind = self.lookup(frames, root)
+            if rbind and rbind[0] == 'var' and rbind[2]:
+                raise RuntimeEvalError(f"cannot mutate constant '{root}'")
+            container = self.eval_var(frames, var[1])
+            slices = var[2]
+            for s in slices[:-1]:
+                if s[0] != 'SliceSingle':
+                    raise RuntimeEvalError("slice assignment not supported")
+                container = self.apply_single_index(frames, container, s[1])
+            last_s = slices[-1]
+            if last_s[0] != 'SliceSingle':
+                raise RuntimeEvalError("slice assignment not supported")
+            idx = self.eval_expr(frames, last_s[1])
+            if isinstance(container, list):
+                if isinstance(idx, bool) or not isinstance(idx, int):
+                    raise RuntimeEvalError("list index must be int")
+                ridx = len(container) + idx if idx < 0 else idx
+                if ridx < 0 or ridx >= len(container):
+                    raise RuntimeEvalError(f"index {idx} out of bounds for length {len(container)}")
+                container[ridx] = self.apply_assign_op(op, container[ridx], rhs)
+            elif isinstance(container, dict):
+                if not isinstance(idx, str):
+                    raise RuntimeEvalError("dict key must be string")
+                if op == 'Assign':
+                    container[idx] = rhs
+                else:
+                    if idx not in container:
+                        raise RuntimeEvalError(f"key {idx!r} not found in dict")
+                    container[idx] = self.apply_assign_op(op, container[idx], rhs)
+            elif isinstance(container, str):
+                raise RuntimeEvalError("strings are immutable and cannot be assigned by index")
+            else:
+                raise RuntimeEvalError("target is not indexable for assignment")
+
+    def apply_assign_op(self, op, lhs, rhs):
+        if op == 'Assign': return rhs
+        op_map = {'PlusAssign': 'OpAdd', 'MinusAssign': 'OpSub', 'MultAssign': 'OpMul', 'DivAssign': 'OpDiv'}
+        return self.eval_bin_val(op_map[op], lhs, rhs)
+
+    def eval_var(self, frames, v):
+        if v[0] == 'SimpleVar':
+            _, binding = self.lookup(frames, v[1])
+            if binding is None:
+                raise RuntimeEvalError(f"runtime variable '{v[1]}' has no value")
+            if binding[0] == 'func':
+                raise RuntimeEvalError(f"'{v[1]}' is a function, not a variable")
+            return binding[1]
+        container = self.eval_var(frames, v[1])
+        for s in v[2]:
+            if s[0] == 'SliceSingle':
+                container = self.apply_single_index(frames, container, s[1])
+            else:
+                lo = None if s[1] is None else self.eval_expr(frames, s[1])
+                hi = None if s[2] is None else self.eval_expr(frames, s[2])
+                if not isinstance(container, (list, str)):
+                    raise RuntimeEvalError("slicing not supported on this type")
+                container = container[lo:hi]
+        return container
+
+    def apply_single_index(self, frames, container, idx_expr):
+        idx = self.eval_expr(frames, idx_expr)
+        if isinstance(container, (list, str)):
+            if isinstance(idx, bool) or not isinstance(idx, int):
+                raise RuntimeEvalError("index must be int")
+            ridx = len(container) + idx if idx < 0 else idx
+            if ridx < 0 or ridx >= len(container):
+                raise RuntimeEvalError(f"index {idx} out of bounds for length {len(container)}")
+            return container[ridx]
+        if isinstance(container, dict):
+            if not isinstance(idx, str):
+                raise RuntimeEvalError("dict key must be string")
+            if idx not in container:
+                raise RuntimeEvalError(f"key {idx!r} not found in dict")
+            return container[idx]
+        raise RuntimeEvalError("value is not indexable")
+
+    def is_num(self, v):
+        return not isinstance(v, bool) and isinstance(v, (int, float))
+
+    def eval_expr(self, frames, e):
+        kind = e[0]
+        if kind in ('IntLit', 'FloatLit', 'StringLit', 'BoolLit'):
+            return e[1]
+        if kind == 'LitExpr':
+            return e[1][1]
+        if kind == 'VarExpr':
+            return self.eval_var(frames, e[1])
+        if kind == 'FuncCallExpr':
+            return self.eval_func_call(frames, e[1])
+        if kind == 'ListLit':
+            return [self.eval_expr(frames, el) for el in e[1]]
+        if kind == 'DictLit':
+            return {k: self.eval_expr(frames, val) for k, val in e[1]}
+        if kind == 'ListComp':
+            _, val_expr, var_tok, src_expr, cond_expr = e
+            var_name = var_tok.val
+            src_val = self.eval_expr(frames, src_expr)
+            items = list(src_val.keys()) if isinstance(src_val, dict) else list(src_val)
+            out = []
+            for item in items:
+                lc_frames = [{var_name: ('var', item, False)}] + frames
+                if cond_expr is None or self.eval_expr(lc_frames, cond_expr):
+                    out.append(self.eval_expr(lc_frames, val_expr))
+            return out
+        if kind == 'UnaryOp':
+            _, op, sub = e
+            v = self.eval_expr(frames, sub)
+            if op == 'OpNot':
+                if not isinstance(v, bool):
+                    raise RuntimeEvalError("'not' requires bool")
+                return not v
+            if not self.is_num(v):
+                raise RuntimeEvalError("unary +/- requires numeric operand")
+            return -v if op == 'OpNeg' else +v
+        if kind == 'BinaryOp':
+            _, op, left, right = e
+            if op == 'OpAnd':
+                lv = self.eval_expr(frames, left)
+                if not isinstance(lv, bool):
+                    raise RuntimeEvalError("logical 'and' requires bool")
+                if not lv:
+                    return False
+                rv = self.eval_expr(frames, right)
+                if not isinstance(rv, bool):
+                    raise RuntimeEvalError("logical 'and' requires bool")
+                return rv
+            if op == 'OpOr':
+                lv = self.eval_expr(frames, left)
+                if not isinstance(lv, bool):
+                    raise RuntimeEvalError("logical 'or' requires bool")
+                if lv:
+                    return True
+                rv = self.eval_expr(frames, right)
+                if not isinstance(rv, bool):
+                    raise RuntimeEvalError("logical 'or' requires bool")
+                return rv
+            lv = self.eval_expr(frames, left)
+            rv = self.eval_expr(frames, right)
+            return self.eval_bin_val(op, lv, rv)
+        raise RuntimeEvalError(f"Unsupported expr: {kind}")
+
+    def eval_bin_val(self, op, a, b):
+        if op == 'OpAdd':
+            if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+                return a + b
+            if self.is_num(a) and self.is_num(b):
+                return self.coerce_int_to_float(a) + self.coerce_int_to_float(b)
+            if isinstance(a, str) and isinstance(b, str):
+                return a + b
+            if isinstance(a, list) and isinstance(b, list):
+                return a + b
+            raise RuntimeEvalError("incompatible types for '+'")
+        if op == 'OpCat':
+            if (isinstance(a, str) and isinstance(b, str)) or (isinstance(a, list) and isinstance(b, list)):
+                return a + b
+            raise RuntimeEvalError("incompatible types for 'cat'")
+        if op == 'OpSub':
+            if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+                return a - b
+            return self.coerce_int_to_float(a) - self.coerce_int_to_float(b)
+        if op == 'OpMul':
+            if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+                return a * b
+            return self.coerce_int_to_float(a) * self.coerce_int_to_float(b)
+        if op == 'OpDiv':
+            if b == 0:
+                raise RuntimeEvalError("division by zero")
+            if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+                return int(a / b)  # truncates toward zero like Haskell quot
+            return self.coerce_int_to_float(a) / self.coerce_int_to_float(b)
+        if op == 'OpMod':
+            if b == 0:
+                raise RuntimeEvalError("modulo by zero")
+            if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+                return a % b
+            return self.coerce_int_to_float(a) % self.coerce_int_to_float(b)
+        if op == 'OpPow':
+            if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+                if b < 0:
+                    return self.coerce_int_to_float(a) ** self.coerce_int_to_float(b)
+                return a ** b
+            return self.coerce_int_to_float(a) ** self.coerce_int_to_float(b)
+        if op == 'Equal':
+            return self.values_equal(a, b)
+        if op == 'NotEqual':
+            return not self.values_equal(a, b)
+        if op in ('Less', 'LessEqual', 'Greater', 'GreaterEqual'):
+            if self.is_num(a) and self.is_num(b):
+                fa, fb = self.coerce_int_to_float(a), self.coerce_int_to_float(b)
+            else:
+                fa, fb = a, b
+            if op == 'Less': return fa < fb
+            if op == 'LessEqual': return fa <= fb
+            if op == 'Greater': return fa > fb
+            if op == 'GreaterEqual': return fa >= fb
+        if op == 'In':
+            if isinstance(b, str):
+                return a in b
+            if isinstance(b, dict):
+                return a in b
+            if isinstance(b, list):
+                return any(self.values_equal(a, x) for x in b)
+            raise RuntimeEvalError("right operand of 'in' must be iterable")
+        if op == 'OpMatMul':
+            return self.eval_matmul(a, b)
+        raise RuntimeEvalError(f"Unsupported binop: {op}")
+
+    def values_equal(self, a, b):
+        if isinstance(a, bool) or isinstance(b, bool):
+            return type(a) is type(b) and a == b
+        if self.is_num(a) and self.is_num(b):
+            return self.coerce_int_to_float(a) == self.coerce_int_to_float(b)
+        if isinstance(a, list) and isinstance(b, list):
+            return len(a) == len(b) and all(self.values_equal(x, y) for x, y in zip(a, b))
+        if isinstance(a, dict) and isinstance(b, dict):
+            return set(a.keys()) == set(b.keys()) and all(self.values_equal(a[k], b[k]) for k in a)
+        return type(a) is type(b) and a == b
+
+    def eval_matmul(self, a, b):
+        if not isinstance(a, list) or not isinstance(b, list) or not a or not b:
+            raise RuntimeEvalError("invalid matrix operands")
+        a_2d = all(isinstance(r, list) for r in a)
+        b_2d = all(isinstance(r, list) for r in b)
+        def dot_vec(u, v):
+            if len(u) != len(v):
+                raise RuntimeEvalError("dimension mismatch")
+            acc = 0
+            has_float = any(isinstance(x, float) for x in u + v)
+            for x, y in zip(u, v):
+                acc = (float(acc) + float(x) * float(y)) if has_float else (acc + x * y)
+            return acc
+        if not a_2d and not b_2d:
+            return dot_vec(a, b)
+        if a_2d and b_2d:
+            cols_b = [[b[r][c] for r in range(len(b))] for c in range(len(b[0]))]
+            return [[dot_vec(row, col) for col in cols_b] for row in a]
+        if a_2d and not b_2d:
+            return [dot_vec(row, b) for row in a]
+        cols_b = [[b[r][c] for r in range(len(b))] for c in range(len(b[0]))]
+        return [dot_vec(a, col) for col in cols_b]
+
+    def eval_func_call(self, frames, fc):
+        _, name, arg_exprs = fc
+        args = [self.eval_expr(frames, a) for a in arg_exprs]
+        _, binding = self.lookup(frames, name)
+        if binding is not None:
+            if binding[0] != 'func':
+                raise RuntimeEvalError(f"'{name}' is not a function")
+            _, params, body, closure_frames = binding
+            call_frames = [{}] + list(closure_frames)
+            for p, v in zip(params, args):
+                call_frames[0][p] = ('var', v, False)
+            try:
+                self.exec_stmts(call_frames, body)
+            except _ReturnSignal as sig:
+                return sig.value
+            return None
+        return self.eval_builtin(name, args)
+
+    def eval_builtin(self, name, args):
+        if name == 'input':
+            return self.inputs.pop(0) if self.inputs else ""
+        if name == 'len':
+            return len(args[0])
+        if name == 'split':
+            s, sep = args
+            if s == "":
+                return []
+            if sep == " ":
+                return s.split()
+            if sep == "":
+                return list(s)
+            return s.split(sep)
+        if name in ('zeros', 'ones'):
+            fill = 0 if name == 'zeros' else 1
+            def build(dims):
+                if len(dims) == 1:
+                    return [fill] * dims[0]
+                return [build(dims[1:]) for _ in range(dims[0])]
+            return build(args)
+        if name == 'reshape':
+            m, dims = args
+            flat = []
+            def flatten(x):
+                if isinstance(x, list):
+                    for el in x: flatten(el)
+                else:
+                    flat.append(x)
+            flatten(m)
+            def rebuild(ds, arr):
+                if len(ds) == 1:
+                    return arr[:ds[0]]
+                chunk = 1
+                for d in ds[1:]: chunk *= d
+                return [rebuild(ds[1:], arr[i*chunk:(i+1)*chunk]) for i in range(ds[0])]
+            return rebuild(dims, flat)
+        if name == 'dot':
+            return self.eval_matmul(args[0], args[1])
+        if name in ('to_int', 'int'):
+            v = args[0]
+            if isinstance(v, bool): return 1 if v else 0
+            if isinstance(v, int): return v
+            if isinstance(v, float): return int(v)
+            if isinstance(v, str):
+                try: return int(v.strip())
+                except ValueError: return int(float(v.strip()))
+            raise RuntimeEvalError(f"cannot convert {v!r} to int")
+        if name in ('to_float', 'float'):
+            v = args[0]
+            if isinstance(v, bool): return 1.0 if v else 0.0
+            if isinstance(v, (int, float)): return float(v)
+            if isinstance(v, str): return float(v.strip())
+            raise RuntimeEvalError(f"cannot convert {v!r} to float")
+        if name in ('to_string', 'str'):
+            return self.render(args[0])
+        if name in ('to_bool', 'bool'):
+            return bool(args[0])
+        raise RuntimeEvalError(f"undeclared function '{name}'")
+
+def check_lexical_errors(toks):
+    for t in toks:
+        if t.cls == 'LexicalError':
+            raise ValueError(f"Lexical error at {t.pos}: unexpected character {t.val!r}")
+
 # Parse quickSortV1
 p1 = Parser(v1_toks)
 ast1 = p1.parse_program()
 print("\n=== quickSortV1 PARSED & SEMANTICALLY VALIDATED! ===")
 print(f"Total top-level AST nodes: {len(ast1)}")
 print("Symbol Table (escopo#nome) for quickSortV1:")
-for s in p1.symtable:
-    print(f"  {s[0]} -> {s[1]}")
-v1_keys = {t1.val for t1, _ in p1.symtable}
+for t1, t2, is_c in reversed(p1.symtable):
+    tag = " [const]" if is_c else ""
+    print(f"  {t1}{tag} -> {t2}")
+v1_keys = {t1.val for t1, _, _ in p1.symtable}
 assert "global.quicksort_1#lista" in v1_keys and "global.quicksort_1#pivo" in v1_keys
 assert "global.quicksort_1.lc_2#x" in v1_keys and "global.quicksort_1.lc_3#x" in v1_keys
 assert "global#entrada" in v1_keys and "global#intercala_1" in v1_keys
@@ -1118,9 +1684,10 @@ ast2 = p2.parse_program()
 print("\n=== quickSortV2 PARSED & SEMANTICALLY VALIDATED! ===")
 print(f"Total top-level AST nodes: {len(ast2)}")
 print("Symbol Table (escopo#nome) for quickSortV2:")
-for s in p2.symtable:
-    print(f"  {s[0]} -> {s[1]}")
-v2_keys = {t1.val for t1, _ in p2.symtable}
+for t1, t2, is_c in reversed(p2.symtable):
+    tag = " [const]" if is_c else ""
+    print(f"  {t1}{tag} -> {t2}")
+v2_keys = {t1.val for t1, _, _ in p2.symtable}
 assert "global.quicksort_2#arr" in v2_keys and "global.mergesort_2#arr" in v2_keys and "global#main" in v2_keys
 assert "global.quicksort_2.if_1.for_2#j" in v2_keys
 assert "global.quicksort_2.if_1.for_2.if_3#temp" in v2_keys
@@ -1165,6 +1732,7 @@ test_cases = [
         d2 = {"key1": 10, "key2": "val"};
     """),
     ("Power operator", "z = 2 ** 3 ^ 4;"),
+    ("Negative int power promoted to float", "z = 2 ** -1;"),
     ("Unary operators and precedence", "x = 3; y = 4; res = -x + +y * 2;"),
     ("Logical operators precedence", "a = true; b = false; c = true; d = false; flag = a and b or not c and d;"),
     ("Const variants (float, string, bool, id)", """
@@ -1196,6 +1764,18 @@ test_cases = [
     """),
     ("Enum single member", "enum Single { OnlyOne }"),
     ("Return without expr", "def stop() { return; }"),
+    ("Return int+float widening and bare early return", """
+        def maybe_num(flag) {
+            if (flag) {
+                return;
+            }
+            if (not flag) {
+                return 1;
+            }
+            return 2.5;
+        }
+        v = maybe_num(false) + 1;
+    """),
     ("While loop", "count = 5; while (count > 0) { count -= 1; }"),
     ("Consecutive list comprehensions isolated scope", """
         lista = [1, 2, 3, 6, 7];
@@ -1292,6 +1872,10 @@ test_cases = [
             res = [[y for y in row] for row in mat];
             return res;
         }
+    """),
+    ("Reassignment preserves original declaration key position", """
+        x = 1;
+        x = 2;
     """)
 ]
 
@@ -1300,7 +1884,7 @@ for name, code in test_cases:
         toks = scan(code)
         p = Parser(toks)
         ast = p.parse_program()
-        keys = {t1.val for t1, _ in p.symtable}
+        keys = {t1.val for t1, _, _ in p.symtable}
         if name == "Consecutive list comprehensions isolated scope":
             assert p.symtable_lookup_scoped("x") is None
             assert "global.lc_1#x" in keys and "global.lc_2#x" in keys
@@ -1309,10 +1893,18 @@ for name, code in test_cases:
             assert "global.Network#w" in keys
             assert "global.Network#forward" in keys
             assert "global.Network.forward#x" in keys
+            assert p.is_const_key("global#Network")
         elif name == "If-Else-If ladder":
             assert "global.if_1#y" in keys
             assert "global.if_2#y" in keys
             assert "global.else_3#y" in keys
+        elif name == "Negative int power promoted to float":
+            assert p.var_types["global#z"] == "TFloat"
+        elif name == "Return int+float widening and bare early return":
+            assert p.func_sigs["global#maybe_num"] == ((1, 1), "TFloat")
+            assert p.var_types["global#v"] == "TFloat"
+        elif name == "Empty block":
+            assert p.func_sigs["global#f"] == ((0, 0), "TVoid")
         elif name == "Deeply nested hierarchical scopes (model -> def -> if -> for -> lc)":
             assert "global.Net.run.if_1.for_2#item" in keys
             assert "global.Net.run.if_1.for_2#ys" in keys
@@ -1321,31 +1913,36 @@ for name, code in test_cases:
             assert "global.f1#helper" in keys and "global.f1.helper#x" in keys
             assert "global.f2#helper" in keys and "global.f2.helper#x" in keys
         elif name == "Const zero shadowed by non-zero const in inner scope":
-            assert p.consts == {
-                "global#Z": True,
-                "global#Z2": True,
-                "global#NONZ": False,
-                "global.safe#Z": False,
-            }
+            assert p.is_const_zero_key("global#Z")
+            assert p.is_const_zero_key("global#Z2")
+            assert p.is_const_key("global#NONZ") and not p.is_const_zero_key("global#NONZ")
+            assert p.is_const_key("global.safe#Z") and not p.is_const_zero_key("global.safe#Z")
+            assert p.lookup_by_key("global#Z2")[1].cls == "IntLiteral" and p.lookup_by_key("global#Z2")[1].val == 0
         elif name == "Enum single member":
-            assert p.consts == {"global#Single": False, "global#OnlyOne": False}
+            assert p.is_const_key("global#Single") and p.is_const_key("global#OnlyOne")
         elif name == "Nested same-name function shadows outer signature":
             assert "global#f" in keys and "global.f#a" in keys
             assert "global.f#f" in keys and "global.f.f#a" in keys and "global.f.f#b" in keys
-            assert p.func_sigs["global#f"] == (1, 1, "TDynamic")
-            assert p.func_sigs["global.f#f"] == (2, 2, "TDynamic")
+            assert p.func_sigs["global#f"] == ((1, 1), "TDynamic")
+            assert p.func_sigs["global.f#f"] == ((2, 2), "TDynamic")
         elif name == "Nested traditional for loops inside function":
             assert "global.work#total" in keys
             assert "global.work.for_1#i" in keys
             assert "global.work.for_1.for_2#j" in keys
         elif name == "Const in sibling if/else blocks with different zero flags":
-            assert p.consts == {"global.branch.if_1#D": True, "global.branch.else_2#D": False}
+            assert p.is_const_zero_key("global.branch.if_1#D")
+            assert p.is_const_key("global.branch.else_2#D") and not p.is_const_zero_key("global.branch.else_2#D")
         elif name == "Outer zero const shadowed by param and list comprehension":
-            assert p.consts == {"global#Z": True}
-            assert "global.use_param#Z" in keys and "global.lc_1#Z" in keys
+            assert p.is_const_zero_key("global#Z")
+            assert not p.is_const_key("global.use_param#Z")
+            assert not p.is_const_key("global.lc_1#Z")
         elif name == "Nested list comprehensions inside function":
             assert "global.flatten_like.lc_1#row" in keys
             assert "global.flatten_like.lc_1.lc_2#y" in keys
+        elif name == "Reassignment preserves original declaration key position":
+            entry = p.lookup_by_key("global#x")
+            assert " 2 " in entry[0].pos, f"Expected line 2 declaration pos, got {entry[0].pos}"
+            assert entry[1].cls == "IntLiteral" and entry[1].val == 2
         print(f"  PASS: {name} ({len(ast)} stmts, {len(p.symtable)} symbols)")
     except Exception as e:
         print(f"  FAIL: {name} -> {e}")
@@ -1374,7 +1971,14 @@ negative_syntax_cases = [
     ("Const declaration with complex expression", "const BAD = 1 + 2;"),
     ("Empty assignment RHS", "x = ;"),
     ("Disallowed var keyword", "var x : int = 10;"),
-    ("Unterminated block", "def f() { x = 1;"),
+    ("Unterminated block (missing '}')", "def f() {\n    x = 1;\n"),
+    ("Missing '{' on function definition", "def f(a)\n    return a;"),
+    ("Python-style ':' instead of '{' on def", "def f(a): { return a; }"),
+    ("Missing ';' inside function", "def f(a) {\n    x = a + 1\n    return x;\n}"),
+    ("Missing ';' at EOF", "x = 1"),
+    ("Missing '{' on if statement", "if (true)\n    x = 1;"),
+    ("Missing '}' on if block inside function", "def f() {\n    if (true) {\n        x = 1;\n}"),
+    ("Extra unmatched '}' at top level", "def f() { return 1; }\n}"),
     ("Disallowed increment operator ++", "i++;")
 ]
 
@@ -1398,12 +2002,21 @@ negative_semantic_cases = [
     ("Compound assign on undeclared var", "z += 1;"),
     ("Reassign to const", "const PI = 3.14; PI = 3.15;"),
     ("Const initialized with mutable var", "a = 10; const C = a;"),
+    ("Const initialized with function", "def f() { return 1; } const C = f;"),
+    ("Overwrite function with variable", "def f(a) { return a; } f = 42;"),
+    ("Overwrite model with variable", "model Net { w = 1; } Net = 10;"),
+    ("Use void function in expression", "def show(x) { print(x); } y = show(1);"),
+    ("Inconsistent return types in function", 'def bad(flag) { if (flag) { return 1; } return "str"; }'),
+    ("Return directly inside model nested in function", "def outer() { model M { return 1; } }"),
+    ("Compound /= by zero literal", "x = 10; x /= 0;"),
+    ("Compound /= by zero constant", "const Z = 0; x = 10; x /= Z;"),
     ("Call undeclared function", "inexistente(1, 2);"),
     ("Function call with wrong arity", "def f(a, b) { return a; } f(1);"),
     ("Incompatible types in '+'", 'x = 10 + "texto";'),
     ("Non-boolean condition in if/while", "if (123) { x = 1; }"),
     ("Return outside function", "return 10;"),
     ("Duplicate const in same scope", "const DUP = 1; const DUP = 2;"),
+    ("Duplicate enum reports line 2 (not line 3)", "enum Cor { Vermelho, Azul }\nenum Cor { Verde }\nx = 1;"),
     ("Division by zero literal", "x = 10 / 0;"),
     ("Division by zero constant", "const Z = 0; x = 10 / Z;"),
     ("Division by chained zero constant", "const Z = 0; const Z2 = Z; x = 10 / Z2;"),
@@ -1453,6 +2066,103 @@ for name, code in negative_semantic_cases:
         print(f"  UNEXPECTED EXCEPTION TYPE ({type(e).__name__}): {name} -> {e}")
         sys.exit(1)
 
-print("\nALL POSITIVE, NEGATIVE SYNTAX, AND NEGATIVE SEMANTIC TESTS PASSED!")
+print("\n=== RUNNING PROBLEMS 1..6 + EVALUATOR END-TO-END TESTS ===")
+problem_runs = [
+    ("problems/problem_1.pe", [], ["Resultado de x^2 - y + c = 15.0"]),
+    ("problems/problem_2.pe", ["10", "30", "60", "80", "-1"], ["[0, 25]: 1", "[26, 50]: 1", "[51, 75]: 1", "[76, 100]: 1"]),
+    ("problems/problem_3.pe", ["2 2", "1 2", "3 4", "2 2", "5 6", "7 8"], [
+        "Soma:", "6.0 8.0 ", "10.0 12.0 ", "Produto:", "19.0 22.0 ", "43.0 50.0 "
+    ]),
+    ("problems/problem_4.pe", [], [
+        "p = 1/2: numerador = 1, denominador = 2",
+        "q = 3/4: numerador = 3, denominador = 4",
+        "r = 2/4: numerador = 1, denominador = 2",
+        "p == q? false",
+        "p == r? true",
+        "p + q: numerador = 5, denominador = 4",
+        "-p: numerador = -1, denominador = 2",
+        "p - q: numerador = -1, denominador = 4",
+        "p * q: numerador = 3, denominador = 8",
+        "inverso de q: numerador = 4, denominador = 3",
+        "p / q: numerador = 2, denominador = 3",
+    ]),
+    ("problems/problem_5.pe", ["48", "18"], ["MDC = 6"]),
+    ("problems/problem_6.pe", ["10 5 15 3 7"], [
+        "Chave minima: 3 (nivel 2)",
+        "Chave maxima: 15 (nivel 1)",
+        "Arvore nivel a nivel:",
+        "Nivel 0: 10 ",
+        "Nivel 1: 5 15 ",
+        "Nivel 2: 3 7 ",
+    ]),
+]
+
+for path, stdin_lines, expected_out in problem_runs:
+    with open(path, 'r', encoding='utf-8') as f:
+        code = f.read()
+    toks = scan(code)
+    check_lexical_errors(toks)
+    p = Parser(toks)
+    ast = p.parse_program()
+    ev = Evaluator(inputs=stdin_lines)
+    out = ev.execute_program(ast)
+    assert out == expected_out, f"{path} output mismatch!\n  Expected: {expected_out}\n  Got:      {out}"
+    print(f"  PASS (E2E): {path} -> {len(out)} lines verified")
+
+# Evaluator feature & error tests
+runtime_tests = [
+    ("Coercion int->float, compound reassign, negative pow, equality", """
+        x = 1;
+        x += 2.5;
+        print(x);
+        print(2 ** -1);
+        print(1 == 1.0);
+        print(1 < 1.5);
+    """, [], ["3.5", "0.5", "true", "true"]),
+    ("Short-circuit logical operators", """
+        z = 0;
+        print(false and (10 / z == 1));
+        print(true or (10 / z == 1));
+    """, [], ["false", "true"]),
+    ("Indexed reassignment & matrix matmul/reshape/dot", """
+        a = [10, 20, 30];
+        a[1] += 5;
+        print(a);
+        m = reshape([[1, 2, 3, 4]], [2, 2]) @ [[1], [2]];
+        print(m);
+        print(dot([1, 2.5], [2, 4]));
+    """, [], ["[10, 25, 30]", "[[5], [11]]", "12.0"]),
+]
+for name, code, stdin_lines, expected_out in runtime_tests:
+    toks = scan(code)
+    check_lexical_errors(toks)
+    p = Parser(toks)
+    ast = p.parse_program()
+    ev = Evaluator(inputs=stdin_lines)
+    out = ev.execute_program(ast)
+    assert out == expected_out, f"{name} mismatch: expected {expected_out}, got {out}"
+    print(f"  PASS (Runtime): {name}")
+
+# Lexical error detection check
+try:
+    bad_toks = scan("x = $;")
+    check_lexical_errors(bad_toks)
+    print("  FAILED TO REJECT lexical error '$'")
+    sys.exit(1)
+except ValueError as e:
+    print(f"  PASS (LexicalError): {e}")
+
+# Runtime division by zero via dynamic var (caught cleanly without crash)
+try:
+    toks = scan("def f(d) { return 10 / d; } print(f(0));")
+    p = Parser(toks)
+    ast = p.parse_program()
+    Evaluator().execute_program(ast)
+    print("  FAILED TO REJECT runtime division by zero")
+    sys.exit(1)
+except RuntimeEvalError as e:
+    print(f"  PASS (RuntimeError): dynamic division by zero -> {e}")
+
+print("\nALL POSITIVE, NEGATIVE SYNTAX, NEGATIVE SEMANTIC, AND E2E EVALUATOR TESTS PASSED!")
 
 

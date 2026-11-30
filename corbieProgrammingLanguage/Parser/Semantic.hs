@@ -1,35 +1,53 @@
 module Parser.Semantic where
 
 import Scanner
-import Text.Parsec (getPosition, getState, modifyState)
-import Text.Parsec.Pos (sourceColumn, sourceLine)
+import Text.Parsec (getState, modifyState)
 import Parser.Types
 import Parser.SymbolTable
 
-builtInFuncSigs :: [(String, (Int, Maybe Int, CorbieType))]
+-- | Coercao numerica centralizada usando fromIntegral do Haskell.
+coerceIntToFloat :: Int -> Double
+coerceIntToFloat = fromIntegral
+
+promoteNumericType :: CorbieType -> CorbieType -> CorbieType
+promoteNumericType TDynamic _     = TDynamic
+promoteNumericType _ TDynamic     = TDynamic
+promoteNumericType TFloat _       = TFloat
+promoteNumericType _ TFloat       = TFloat
+promoteNumericType TInt TInt      = TInt
+promoteNumericType _ _            = TDynamic
+
+builtInFuncSigs :: [(String, (FuncArity, CorbieType))]
 builtInFuncSigs =
-  [ ("input",     (0, Just 1, TDynamic))
-  , ("len",       (1, Just 1, TInt))
-  , ("split",     (2, Just 2, TList ShapeUnknown))
-  , ("zeros",     (1, Nothing, TList ShapeUnknown))
-  , ("ones",      (1, Nothing, TList ShapeUnknown))
-  , ("reshape",   (2, Just 2, TList ShapeUnknown))
-  , ("dot",       (2, Just 2, TDynamic))
-  , ("to_int",    (1, Just 1, TInt))
-  , ("to_float",  (1, Just 1, TFloat))
-  , ("to_string", (1, Just 1, TString))
-  , ("to_bool",   (1, Just 1, TBool))
-  , ("int",       (1, Just 1, TInt))
-  , ("float",     (1, Just 1, TFloat))
-  , ("str",       (1, Just 1, TString))
-  , ("bool",      (1, Just 1, TBool))
+  [ ("input",     ((0, Just 1), TDynamic))
+  , ("len",       ((1, Just 1), TInt))
+  , ("split",     ((2, Just 2), TList ShapeUnknown))
+  , ("zeros",     ((1, Nothing), TList ShapeUnknown))
+  , ("ones",      ((1, Nothing), TList ShapeUnknown))
+  , ("reshape",   ((2, Just 2), TList ShapeUnknown))
+  , ("dot",       ((2, Just 2), TDynamic))
+  , ("to_int",    ((1, Just 1), TInt))
+  , ("to_float",  ((1, Just 1), TFloat))
+  , ("to_string", ((1, Just 1), TString))
+  , ("to_bool",   ((1, Just 1), TBool))
+  , ("int",       ((1, Just 1), TInt))
+  , ("float",     ((1, Just 1), TFloat))
+  , ("str",       ((1, Just 1), TString))
+  , ("bool",      ((1, Just 1), TBool))
   ]
 
 initialSemanticState :: ParserState
 initialSemanticState = initialParserState { funcSigs = builtInFuncSigs }
 
+formatAlexPos :: AlexPosn -> String
+formatAlexPos (AlexPn _ line col) = "line " ++ show line ++ ", column " ++ show col
+
 semanticError :: String -> Parser a
 semanticError msg = fail ("Semantic error: " ++ msg)
+
+semanticErrorAt :: Token -> String -> Parser a
+semanticErrorAt tok msg =
+  fail ("Semantic error at " ++ formatAlexPos (tokPos tok) ++ ": " ++ msg)
 
 tokPos :: Token -> AlexPosn
 tokPos (Token p _) = p
@@ -38,71 +56,86 @@ liftEitherState :: Either String ParserState -> Parser ()
 liftEitherState (Left err)   = semanticError err
 liftEitherState (Right newS) = modifyState (const newS)
 
-declareSymbol :: Token -> Token -> CorbieType -> Maybe Bool -> Parser ()
-declareSymbol nameTok valTok typ mConstZero = do
+liftEitherStateAt :: Token -> Either String ParserState -> Parser ()
+liftEitherStateAt tok (Left err)   = semanticErrorAt tok err
+liftEitherStateAt _   (Right newS) = modifyState (const newS)
+
+declareSymbol :: Token -> Token -> CorbieType -> Bool -> Parser ()
+declareSymbol nameTok valTok typ isConst = do
   st <- getState
-  liftEitherState (insertScopedSymbol nameTok valTok typ mConstZero st)
+  liftEitherStateAt nameTok (insertScopedSymbol nameTok valTok typ isConst st)
 
 declareParam :: Token -> Token -> Parser ()
-declareParam paramTok defTok = declareSymbol paramTok defTok TDynamic Nothing
+declareParam paramTok defTok = declareSymbol paramTok defTok TDynamic False
 
 declareModel :: Token -> Token -> Parser ()
 declareModel nameTok modelTok =
-  declareSymbol nameTok modelTok (TModel (rawTokName nameTok)) Nothing
+  declareSymbol nameTok modelTok (TModel (rawTokName nameTok)) True
 
 declareEnum :: Token -> Token -> [Token] -> Parser ()
 declareEnum nameTok enumTok members = do
   let enumT = TEnum (rawTokName nameTok)
-  declareSymbol nameTok enumTok enumT (Just False)
-  mapM_ (\m -> declareSymbol m enumTok enumT (Just False)) members
+  declareSymbol nameTok enumTok enumT True
+  mapM_ (\m -> declareSymbol m enumTok enumT True) members
 
-declareFunc :: Token -> Token -> [Token] -> Parser ()
+declareFunc :: Token -> Token -> [Token] -> Parser String
 declareFunc nameTok defTok params = do
   let fnName = rawTokName nameTok
-      arity  = length params
+      arity  = (length params, Just (length params))
   st <- getState
   let scope    = currentScopeName st
       scopedFn = scopedName scope fnName
-  case insertScopedSymbol nameTok defTok TDynamic Nothing st of
-    Left err -> semanticError err
+  case insertScopedSymbol nameTok defTok TDynamic True st of
+    Left err -> semanticErrorAt nameTok err
     Right st' -> do
-      let newSigs = upsertAssoc scopedFn (arity, Just arity, TDynamic) (funcSigs st')
+      let newSigs = upsertAssoc scopedFn (arity, TDynamic) (funcSigs st')
       modifyState (const (st' { funcSigs = newSigs }))
+      return scopedFn
+
+finalizeFuncReturn :: String -> Int -> Parser ()
+finalizeFuncReturn scopedFn paramCount = do
+  st <- getState
+  let inferredRet = case funcReturn st of
+        Just (Just t) -> t
+        _             -> TVoid
+      arity   = (paramCount, Just paramCount)
+      newSigs = upsertAssoc scopedFn (arity, inferredRet) (funcSigs st)
+  modifyState (\s -> s { funcSigs = newSigs })
 
 declareConst :: Token -> Expr -> Maybe Token -> Parser ()
-declareConst nameTok valExpr mConstIdTok = do
-  (typ, isZero) <- checkConstExpr valExpr
-  let valTok = case valExpr of
-        LitExpr (IntLit n)    -> Token (tokPos nameTok) (IntLiteral n)
-        LitExpr (FloatLit n)  -> Token (tokPos nameTok) (FloatLiteral n)
-        LitExpr (StringLit s) -> Token (tokPos nameTok) (StringLiteral s)
-        LitExpr (BoolLit b)   -> Token (tokPos nameTok) (BoolLiteral b)
-        _ -> case mConstIdTok of
-               Just t  -> t
-               Nothing -> Token (tokPos nameTok) Const
-  declareSymbol nameTok valTok typ (Just isZero)
+declareConst nameTok valExpr mValTok = do
+  (typ, resolvedTok) <- checkConstExpr valExpr mValTok nameTok
+  declareSymbol nameTok resolvedTok typ True
 
-checkConstExpr :: Expr -> Parser (CorbieType, Bool)
-checkConstExpr (LitExpr (IntLit n))    = return (TInt, n == 0)
-checkConstExpr (LitExpr (FloatLit n))  = return (TFloat, n == 0.0)
-checkConstExpr (LitExpr (StringLit _)) = return (TString, False)
-checkConstExpr (LitExpr (BoolLit _))   = return (TBool, False)
-checkConstExpr (VarExpr (SimpleVar refName)) = do
+checkConstExpr :: Expr -> Maybe Token -> Token -> Parser (CorbieType, Token)
+checkConstExpr (LitExpr (IntLit n)) mTok fallback =
+  return (TInt, maybe (Token (tokPos fallback) (IntLiteral n)) id mTok)
+checkConstExpr (LitExpr (FloatLit n)) mTok fallback =
+  return (TFloat, maybe (Token (tokPos fallback) (FloatLiteral n)) id mTok)
+checkConstExpr (LitExpr (StringLit s)) mTok fallback =
+  return (TString, maybe (Token (tokPos fallback) (StringLiteral s)) id mTok)
+checkConstExpr (LitExpr (BoolLit b)) mTok fallback =
+  return (TBool, maybe (Token (tokPos fallback) (BoolLiteral b)) id mTok)
+checkConstExpr (VarExpr (SimpleVar refName)) mTok fallback = do
+  let errTok = maybe fallback id mTok
   st <- getState
   case symtable_lookup_scoped refName st of
-    Nothing -> semanticError ("undeclared constant '" ++ refName ++ "'")
-    Just (key, _) ->
-      case lookup key (consts st) of
-        Just isZero -> return (lookupTypeOrDyn key st, isZero)
-        Nothing     -> semanticError ("constant initializer '" ++ refName ++ "' is not a constant")
-checkConstExpr _ = semanticError "constant must be initialized with a literal or another constant"
+    Nothing -> semanticErrorAt errTok ("undeclared constant '" ++ refName ++ "'")
+    Just (key, (_, existingValTok, isConst)) ->
+      if not isConst
+        then semanticErrorAt errTok ("constant initializer '" ++ refName ++ "' is not a constant")
+        else case existingValTok of
+          Token _ Def   -> semanticErrorAt errTok ("constant initializer '" ++ refName ++ "' is a function, not a constant value")
+          Token _ Model -> semanticErrorAt errTok ("constant initializer '" ++ refName ++ "' is a model, not a constant value")
+          _             -> return (lookupTypeOrDyn key st, existingValTok)
+checkConstExpr _ _ fallback = semanticErrorAt fallback "constant must be initialized with a literal or another constant"
 
 lookupTypeOrDyn :: String -> ParserState -> CorbieType
 lookupTypeOrDyn key st = case lookup key (varTypes st) of
   Just t  -> t
   Nothing -> TDynamic
 
-lookupFuncSig :: String -> ParserState -> Maybe (Int, Maybe Int, CorbieType)
+lookupFuncSig :: String -> ParserState -> Maybe (FuncArity, CorbieType)
 lookupFuncSig fnName st = go (scopeStack st)
   where
     go [] = lookup fnName (funcSigs st)
@@ -112,22 +145,24 @@ lookupFuncSig fnName st = go (scopeStack st)
            Just sig -> Just sig
            Nothing  -> go outer
 
+checkArity :: String -> FuncArity -> Int -> Parser ()
+checkArity fnName (minArgs, mMaxArgs) argCount
+  | argCount < minArgs =
+      semanticError ("function '" ++ fnName ++ "' expects at least " ++ show minArgs ++ " argument(s), got " ++ show argCount)
+  | otherwise = case mMaxArgs of
+      Just maxArgs | argCount > maxArgs ->
+        semanticError ("function '" ++ fnName ++ "' expects at most " ++ show maxArgs ++ " argument(s), got " ++ show argCount)
+      _ -> return ()
+
 checkFuncCall :: String -> [Expr] -> Parser CorbieType
 checkFuncCall fnName args = do
   st <- getState
-  sig <- case lookupFuncSig fnName st of
+  (arity, retType) <- case lookupFuncSig fnName st of
     Nothing -> semanticError ("undeclared function '" ++ fnName ++ "'")
     Just s  -> return s
-  let (minArgs, mMaxArgs, retType) = sig
-      argCount = length args
-  if argCount < minArgs
-    then semanticError ("function '" ++ fnName ++ "' expects at least " ++ show minArgs ++ " argument(s), got " ++ show argCount)
-    else case mMaxArgs of
-      Just maxArgs | argCount > maxArgs ->
-        semanticError ("function '" ++ fnName ++ "' expects at most " ++ show maxArgs ++ " argument(s), got " ++ show argCount)
-      _ -> do
-        argTypes <- mapM evalExpr args
-        checkBuiltInArgs fnName args argTypes retType
+  checkArity fnName arity (length args)
+  argTypes <- mapM evalExpr args
+  checkBuiltInArgs fnName args argTypes retType
 
 checkBuiltInArgs :: String -> [Expr] -> [CorbieType] -> CorbieType -> Parser CorbieType
 checkBuiltInArgs "len" _ [t] retT
@@ -331,42 +366,73 @@ checkBoolCondition _ TBool    = return ()
 checkBoolCondition _ TDynamic = return ()
 checkBoolCondition ctx t      = semanticError ("condition in '" ++ ctx ++ "' must be boolean, got " ++ show t)
 
-checkReturnStmt :: Maybe Expr -> Parser ()
-checkReturnStmt mExpr = do
+unifyReturnTypes :: CorbieType -> CorbieType -> Parser CorbieType
+unifyReturnTypes t1 t2
+  | t1 == t2                       = return t1
+  | t1 == TDynamic || t2 == TDynamic = return TDynamic
+  | isNumeric t1 && isNumeric t2   = return (promoteNumericType t1 t2)
+  | isListType t1 && isListType t2 = return (TList ShapeUnknown)
+  | otherwise =
+      semanticError ("inconsistent return types in function: " ++ show t1 ++ " and " ++ show t2)
+
+checkReturnStmt :: Token -> Maybe Expr -> Parser ()
+checkReturnStmt retTok mExpr = do
   st <- getState
-  if not (inFunction st)
-    then semanticError "'return' statement not allowed outside of a function"
-    else case mExpr of
+  case funcReturn st of
+    Nothing -> semanticErrorAt retTok "'return' statement not allowed outside of a function"
+    Just mPrevType -> case mExpr of
       Nothing -> return ()
-      Just e  -> evalExpr e >> return ()
+      Just e  -> do
+        retT <- evalExpr e
+        if retT == TVoid
+          then semanticErrorAt retTok "cannot return a void expression"
+          else do
+            unified <- case mPrevType of
+              Nothing    -> return retT
+              Just prevT -> unifyReturnTypes prevT retT
+            modifyState (\s -> s { funcReturn = Just (Just unified) })
 
 checkAssign :: Token -> Var -> AssignOp -> Expr -> Parser ()
 checkAssign baseTok var op rhsExpr = do
+  if op == OpDivAssign
+    then checkZeroDivisor OpDiv rhsExpr
+    else return ()
   rhsType <- evalExpr rhsExpr
+  if rhsType == TVoid
+    then semanticErrorAt baseTok "cannot assign void expression"
+    else return ()
   let baseName = rawTokName baseTok
-      valTok = case rhsExpr of
-        LitExpr (IntLit n)    -> Token (tokPos baseTok) (IntLiteral n)
-        LitExpr (FloatLit n)  -> Token (tokPos baseTok) (FloatLiteral n)
-        LitExpr (StringLit s) -> Token (tokPos baseTok) (StringLiteral s)
-        LitExpr (BoolLit b)   -> Token (tokPos baseTok) (BoolLiteral b)
-        _                     -> Token (tokPos baseTok) Assign
+      valTok = case op of
+        OpAssign -> case rhsExpr of
+          LitExpr (IntLit n)    -> Token (tokPos baseTok) (IntLiteral n)
+          LitExpr (FloatLit n)  -> Token (tokPos baseTok) (FloatLiteral n)
+          LitExpr (StringLit s) -> Token (tokPos baseTok) (StringLiteral s)
+          LitExpr (BoolLit b)   -> Token (tokPos baseTok) (BoolLiteral b)
+          _                     -> Token (tokPos baseTok) Assign
+        OpPlusAssign  -> Token (tokPos baseTok) PlusAssign
+        OpMinusAssign -> Token (tokPos baseTok) MinusAssign
+        OpMultAssign  -> Token (tokPos baseTok) MultAssign
+        OpDivAssign   -> Token (tokPos baseTok) DivAssign
   st <- getState
   case var of
     IndexVar _ _ -> do
       (key, _) <- checkVarChain var
       let baseT = lookupTypeOrDyn key st
       if isConstKey key st
-        then semanticError ("cannot mutate constant '" ++ baseName ++ "'")
+        then semanticErrorAt baseTok ("cannot mutate constant '" ++ baseName ++ "'")
         else if baseT == TString
-          then semanticError ("strings are immutable and cannot be assigned by index ('" ++ baseName ++ "')")
+          then semanticErrorAt baseTok ("strings are immutable and cannot be assigned by index ('" ++ baseName ++ "')")
           else case op of
             OpAssign -> return ()
             _        -> checkCompoundCompat op TDynamic rhsType
     SimpleVar _ ->
       case symtable_lookup_scoped baseName st of
-        Just (key, _) ->
-          if isConstKey key st
-            then semanticError ("cannot assign to constant '" ++ baseName ++ "'")
+        Just (key, (_, existingValTok, isConst)) ->
+          if isConst
+            then case existingValTok of
+              Token _ Def   -> semanticErrorAt baseTok ("cannot assign to function '" ++ baseName ++ "'")
+              Token _ Model -> semanticErrorAt baseTok ("cannot assign to model '" ++ baseName ++ "'")
+              _             -> semanticErrorAt baseTok ("cannot assign to constant '" ++ baseName ++ "'")
             else do
               let curType = lookupTypeOrDyn key st
                   newType = case op of
@@ -376,13 +442,13 @@ checkAssign baseTok var op rhsExpr = do
                 OpAssign -> return ()
                 _        -> checkCompoundCompat op curType rhsType
               stNow <- getState
-              liftEitherState (updateScopedSymbol key baseTok valTok newType stNow)
+              liftEitherStateAt baseTok (updateScopedSymbol key baseTok valTok newType stNow)
         Nothing ->
           case op of
             OpAssign -> do
               stNow <- getState
-              liftEitherState (insertScopedSymbol baseTok valTok rhsType Nothing stNow)
-            _ -> semanticError ("undeclared variable '" ++ baseName ++ "' in compound assignment")
+              liftEitherStateAt baseTok (insertScopedSymbol baseTok valTok rhsType False stNow)
+            _ -> semanticErrorAt baseTok ("undeclared variable '" ++ baseName ++ "' in compound assignment")
 
 checkCompoundCompat :: AssignOp -> CorbieType -> CorbieType -> Parser ()
 checkCompoundCompat OpPlusAssign lt rt  = evalBinaryType OpAdd lt rt >> return ()
@@ -392,16 +458,16 @@ checkCompoundCompat OpDivAssign lt rt   = evalBinaryType OpDiv lt rt >> return (
 checkCompoundCompat OpAssign _ _        = return ()
 
 combineCompoundType :: AssignOp -> CorbieType -> CorbieType -> CorbieType
-combineCompoundType OpPlusAssign TInt TInt           = TInt
-combineCompoundType OpPlusAssign TFloat _            = TFloat
-combineCompoundType OpPlusAssign _ TFloat            = TFloat
 combineCompoundType OpPlusAssign TString TString     = TString
 combineCompoundType OpPlusAssign (TList _) (TList _) = TList ShapeUnknown
 combineCompoundType OpDivAssign TInt TInt            = TInt
-combineCompoundType _ TFloat _                       = TFloat
-combineCompoundType _ _ TFloat                       = TFloat
-combineCompoundType _ TInt TInt                      = TInt
-combineCompoundType _ _ _                            = TDynamic
+combineCompoundType _ lt rt
+  | isNumeric lt && isNumeric rt = promoteNumericType lt rt
+  | otherwise                    = TDynamic
+
+isNegIntLiteral :: Expr -> Bool
+isNegIntLiteral (UnaryExpr OpNeg (LitExpr (IntLit n))) = n > 0
+isNegIntLiteral _                                      = False
 
 evalExpr :: Expr -> Parser CorbieType
 evalExpr (LitExpr (IntLit _))    = return TInt
@@ -409,20 +475,21 @@ evalExpr (LitExpr (FloatLit _))  = return TFloat
 evalExpr (LitExpr (StringLit _)) = return TString
 evalExpr (LitExpr (BoolLit _))   = return TBool
 evalExpr (VarExpr var)           = fmap snd (checkVarChain var)
-evalExpr (FuncCallExpr (CallFunc name args)) = checkFuncCall name args
+evalExpr (FuncCallExpr (CallFunc name args)) = do
+  retT <- checkFuncCall name args
+  if retT == TVoid
+    then semanticError ("function '" ++ name ++ "' does not return a value and cannot be used in an expression")
+    else return retT
 evalExpr (ListExpr elems)        = inferListType elems
 evalExpr (DictExpr pairs)        = mapM_ (evalExpr . snd) pairs >> return TDict
-evalExpr (ListCompExpr valExpr varName srcExpr mCond) = do
+evalExpr (ListCompExpr valExpr varTok srcExpr mCond) = do
   srcType <- evalExpr srcExpr
   if not (isIterable srcType)
-    then semanticError ("list comprehension source must be iterable, got " ++ show srcType)
+    then semanticErrorAt varTok ("list comprehension source must be iterable, got " ++ show srcType)
     else do
       modifyState (enterAnonScope "lc")
-      pos <- getPosition
-      let alexP  = AlexPn 0 (sourceLine pos) (sourceColumn pos)
-          varTok = Token alexP (Identifier varName)
-          inTok  = Token alexP In
-      declareSymbol varTok inTok TDynamic Nothing
+      let inTok = Token (tokPos varTok) In
+      declareSymbol varTok inTok TDynamic False
       _ <- evalExpr valExpr
       case mCond of
         Nothing   -> return ()
@@ -445,6 +512,13 @@ evalExpr (BinaryExpr OpMatMul left right) = do
   lt <- evalExpr left
   rt <- evalExpr right
   evalMatMul "@" lt rt
+evalExpr (BinaryExpr OpPow left right) = do
+  lt <- evalExpr left
+  rt <- evalExpr right
+  baseT <- evalBinaryType OpPow lt rt
+  if baseT == TInt && isNegIntLiteral right
+    then return TFloat
+    else return baseT
 evalExpr (BinaryExpr op left right) = do
   checkZeroDivisor op right
   lt <- evalExpr left
@@ -553,7 +627,7 @@ isZeroExpr (UnaryExpr OpPos e)      = isZeroExpr e
 isZeroExpr (VarExpr (SimpleVar name)) = do
   st <- getState
   case symtable_lookup_scoped name st of
-    Just (key, _) -> return (isConstZero key st)
+    Just (key, _) -> return (isConstZeroKey key st)
     Nothing       -> return False
 isZeroExpr _ = return False
 
@@ -575,8 +649,7 @@ evalBinaryType op lt rt
 evalBinaryType OpAdd lt rt
   | lt == TDynamic || rt == TDynamic =
       if isListType lt || isListType rt then return (TList ShapeUnknown) else return TDynamic
-  | lt == TInt && rt == TInt         = return TInt
-  | isNumeric lt && isNumeric rt     = return TFloat
+  | isNumeric lt && isNumeric rt     = return (promoteNumericType lt rt)
   | lt == TString && rt == TString   = return TString
   | isListType lt && isListType rt   = return (TList ShapeUnknown)
   | otherwise = semanticError ("incompatible types for '+': " ++ show lt ++ " and " ++ show rt)
@@ -589,11 +662,7 @@ evalBinaryType OpMatMul lt rt = evalMatMul "@" lt rt
 evalBinaryType op lt rt
   | op `elem` [OpSub, OpMul, OpDiv, OpMod, OpPow] =
       if isNumeric lt && isNumeric rt
-        then if lt == TDynamic || rt == TDynamic
-               then return TDynamic
-               else if lt == TFloat || rt == TFloat
-                      then return TFloat
-                      else return TInt
+        then return (promoteNumericType lt rt)
         else semanticError ("arithmetic operator requires numeric operands, got " ++ show lt ++ " and " ++ show rt)
 evalBinaryType _ _ _ = return TDynamic
 

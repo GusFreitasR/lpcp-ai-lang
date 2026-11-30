@@ -68,7 +68,7 @@
 <const_val> → <literal>
             | <id>
 
-<assign> → <var> <assign_op> <expr>
+<assign> → <var> <assign_op> <logic_expr>
 
 <assign_op> → "="
             | "+="
@@ -98,13 +98,13 @@
 <input_call> → "input" "(" ")"
              | "input" "(" <expr> ")"
 
-<arg_list> → <expr>
-           | <expr> "," <arg_list>
+<arg_list> → <logic_expr>
+           | <logic_expr> "," <arg_list>
 
-<return_stmt> → "return" <expr>
+<return_stmt> → "return" <logic_expr>
               | "return"
 
-<print_stmt> → "print" "(" <expr> ")"
+<print_stmt> → "print" "(" <logic_expr> ")"
 
 <if_stmt> → "if" "(" <logic_expr> ")" <block>
           | "if" "(" <logic_expr> ")" <block> "else" <block>
@@ -158,7 +158,7 @@
           | <list>
           | <list_comp>
           | <dict>
-          | "(" <expr> ")"
+          | "(" <logic_expr> ")"
 
 <index_list> → <slice>
              | <slice> "," <index_list>
@@ -172,8 +172,8 @@
 <list> → "[" <arg_list> "]"
        | "[" "]"
 
-<list_comp> → "[" <expr> "for" <id> "in" <expr> "]"
-            | "[" <expr> "for" <id> "in" <expr> "if" <logic_expr> "]"
+<list_comp> → "[" <logic_expr> "for" <id> "in" <expr> "]"
+            | "[" <logic_expr> "for" <id> "in" <expr> "if" <logic_expr> "]"
 
 <dict> → "{" <kv_list> "}"
        | "{" "}"
@@ -181,7 +181,7 @@
 <kv_list> → <kv_pair>
           | <kv_pair> "," <kv_list>
 
-<kv_pair> → <string_literal> ":" <expr>
+<kv_pair> → <string_literal> ":" <logic_expr>
 
 <literal> → <int_literal>
           | <float_literal>

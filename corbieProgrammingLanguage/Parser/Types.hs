@@ -3,7 +3,11 @@ module Parser.Types where
 import Scanner
 import Text.Parsec (ParsecT)
 
-type SymbolTable = [(Token, Token)]
+-- | Tabela de simbolos: (Token chave escopo#nome, Token valor, flag isConst).
+type SymbolTable = [(Token, Token, Bool)]
+
+-- | Tupla de aridade de funcao: (minimo de argumentos, maximo opcional).
+type FuncArity = (Int, Maybe Int)
 
 data ListShape
   = ShapeKnown [Int]
@@ -11,6 +15,18 @@ data ListShape
   | ShapeUnknown
   | ShapeIrregular
   deriving (Eq, Show)
+
+data EvaluatorType
+  = EvInt Int
+  | EvFloat Double
+  | EvBool Bool
+  | EvString String
+  | EvList [EvaluatorType]
+  | EvDict [(String, EvaluatorType)]
+  | EvVoid
+  deriving (Eq, Show)
+
+type RuntimeEnv = [(String, EvaluatorType)]
 
 data CorbieType
   = TInt
@@ -21,6 +37,7 @@ data CorbieType
   | TDict
   | TModel String
   | TEnum String
+  | TVoid
   | TDynamic
   deriving (Eq, Show)
 
@@ -29,9 +46,8 @@ data ParserState = ParserState
   , scopeStack   :: [String]
   , scopeCounter :: Int
   , varTypes     :: [(String, CorbieType)]
-  , consts       :: [(String, Bool)]
-  , funcSigs     :: [(String, (Int, Maybe Int, CorbieType))]
-  , inFunction   :: Bool
+  , funcSigs     :: [(String, (FuncArity, CorbieType))]
+  , funcReturn   :: Maybe (Maybe CorbieType)
   } deriving (Eq, Show)
 
 type Parser a = ParsecT [Token] ParserState IO a
@@ -70,7 +86,7 @@ data Expr
   | VarExpr Var
   | FuncCallExpr FuncCall
   | ListExpr [Expr]
-  | ListCompExpr Expr String Expr (Maybe Expr)
+  | ListCompExpr Expr Token Expr (Maybe Expr)
   | DictExpr [(String, Expr)]
   | BinaryExpr BinOp Expr Expr
   | UnaryExpr UnOp Expr

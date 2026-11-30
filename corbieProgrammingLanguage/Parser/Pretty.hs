@@ -1,7 +1,8 @@
 module Parser.Pretty (prettyProgram, prettySymbolTable) where
 
-import Scanner (Token(..), TokenClass(..))
+import Scanner (AlexPosn(..), Token(..), TokenClass(..))
 import Parser.Types
+import Parser.Tokens (tokenName)
 
 data Tree = Tree String [Tree]
 
@@ -71,8 +72,8 @@ prettyExpr expr = case expr of
   VarExpr var -> Tree "VarExpr" [prettyVar var]
   FuncCallExpr call -> Tree "FuncCallExpr" [prettyCall call]
   ListExpr elements -> Tree "ListExpr" (map prettyExpr elements)
-  ListCompExpr element name collection condition ->
-    Tree ("ListCompExpr " ++ show name)
+  ListCompExpr element varTok collection condition ->
+    Tree ("ListCompExpr " ++ show (tokenName varTok))
       ([Tree "element" [prettyExpr element], Tree "collection" [prettyExpr collection]]
         ++ maybe [] (\expr -> [Tree "condition" [prettyExpr expr]]) condition)
   DictExpr entries ->
@@ -97,14 +98,17 @@ renderChildren prefix (Tree label children : rest) =
     ++ renderChildren prefix rest
 
 prettySymbolTable :: SymbolTable -> String
-prettySymbolTable [] = "Symbol table: (empty)"
+prettySymbolTable [] = "(empty)\n"
 prettySymbolTable symbols =
-  "Symbol table:\n" ++ unlines (map prettySymbol symbols)
+  unlines (map prettySymbol (reverse symbols))
   where
-    prettySymbol (Token _ (Identifier name), Token _ value) =
-      "  " ++ name ++ " = " ++ prettyTokenClass value
-    prettySymbol (Token _ name, Token _ value) =
-      "  " ++ prettyTokenClass name ++ " = " ++ prettyTokenClass value
+    constTag True  = " [const]"
+    constTag False = ""
+    posTag (AlexPn _ line col) = " (line " ++ show line ++ ", col " ++ show col ++ ")"
+    prettySymbol (Token pos (Identifier name), Token _ value, isConst) =
+      "  " ++ name ++ constTag isConst ++ posTag pos ++ " = " ++ prettyTokenClass value
+    prettySymbol (Token pos name, Token _ value, isConst) =
+      "  " ++ prettyTokenClass name ++ constTag isConst ++ posTag pos ++ " = " ++ prettyTokenClass value
 
 prettyTokenClass :: TokenClass -> String
 prettyTokenClass tokenClass = case tokenClass of
