@@ -157,12 +157,18 @@ checkArity fnName (minArgs, mMaxArgs) argCount
 checkFuncCall :: String -> [Expr] -> Parser CorbieType
 checkFuncCall fnName args = do
   st <- getState
+  isUserFunc <- case symtable_lookup_scoped fnName st of
+    Nothing                       -> return False
+    Just (_, (_, Token _ Def, _)) -> return True
+    Just _                        -> semanticError ("'" ++ fnName ++ "' is a variable, not a function")
   (arity, retType) <- case lookupFuncSig fnName st of
     Nothing -> semanticError ("undeclared function '" ++ fnName ++ "'")
     Just s  -> return s
   checkArity fnName arity (length args)
   argTypes <- mapM evalExpr args
-  checkBuiltInArgs fnName args argTypes retType
+  if isUserFunc
+    then return retType
+    else checkBuiltInArgs fnName args argTypes retType
 
 checkBuiltInArgs :: String -> [Expr] -> [CorbieType] -> CorbieType -> Parser CorbieType
 checkBuiltInArgs "len" _ [t] retT
