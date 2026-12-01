@@ -545,7 +545,7 @@ evalBinVal OpMul a b
 
 evalBinVal OpDiv _ (RtInt 0)     = evalError "division by zero"
 evalBinVal OpDiv _ (RtFloat 0.0) = evalError "division by zero"
-evalBinVal OpDiv (RtInt a) (RtInt b) = return (RtInt (a `quot` b))
+evalBinVal OpDiv (RtInt a) (RtInt b) = return (RtInt (a `div` b))
 evalBinVal OpDiv a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a

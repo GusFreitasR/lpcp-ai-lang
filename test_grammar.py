@@ -1507,7 +1507,7 @@ class Evaluator:
             if b == 0:
                 raise RuntimeEvalError("division by zero")
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return int(a / b)  # truncates toward zero like Haskell quot
+                return a // b  # floors like Haskell div, consistent with %
             return self.coerce_int_to_float(a) / self.coerce_int_to_float(b)
         if op == 'OpMod':
             if b == 0:
