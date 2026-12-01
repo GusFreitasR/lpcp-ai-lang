@@ -116,8 +116,9 @@ checkConstExpr (LitExpr (StringLit s)) mTok fallback =
   return (TString, maybe (Token (tokPos fallback) (StringLiteral s)) id mTok)
 checkConstExpr (LitExpr (BoolLit b)) mTok fallback =
   return (TBool, maybe (Token (tokPos fallback) (BoolLiteral b)) id mTok)
-checkConstExpr (VarExpr (SimpleVar refName)) mTok fallback = do
+checkConstExpr (VarExpr (SimpleVar refTok)) mTok fallback = do
   let errTok = maybe fallback id mTok
+      refName = rawTokName refTok
   st <- getState
   case symtable_lookup_scoped refName st of
     Nothing -> semanticErrorAt errTok ("undeclared constant '" ++ refName ++ "'")
@@ -158,9 +159,9 @@ checkFuncCall :: String -> [Expr] -> Parser CorbieType
 checkFuncCall fnName args = do
   st <- getState
   isUserFunc <- case symtable_lookup_scoped fnName st of
-    Nothing                       -> return False
-    Just (_, (_, Token _ Def, _)) -> return True
-    Just _                        -> semanticError ("'" ++ fnName ++ "' is a variable, not a function")
+    Nothing                          -> return False
+    Just (_, (_, Token _ Def, True)) -> return True
+    Just _                           -> semanticError ("'" ++ fnName ++ "' is a variable, not a function")
   (arity, retType) <- case lookupFuncSig fnName st of
     Nothing -> semanticError ("undeclared function '" ++ fnName ++ "'")
     Just s  -> return s
@@ -258,15 +259,17 @@ isCastableToNum TString  = True
 isCastableToNum TDynamic = True
 isCastableToNum _        = False
 
-checkVarDeclared :: String -> Parser (String, CorbieType)
-checkVarDeclared name = do
+checkVarDeclared :: Token -> Parser (String, CorbieType)
+checkVarDeclared nameTok = do
   st <- getState
+  let name = rawTokName nameTok
   case symtable_lookup_scoped name st of
-    Nothing       -> semanticError ("undeclared variable '" ++ name ++ "'")
-    Just (key, _) -> return (key, lookupTypeOrDyn key st)
+    Nothing                          -> semanticErrorAt nameTok ("undeclared variable '" ++ name ++ "'")
+    Just (_, (_, Token _ Def, True)) -> semanticErrorAt nameTok ("'" ++ name ++ "' is a function, not a variable")
+    Just (key, _)                    -> return (key, lookupTypeOrDyn key st)
 
 checkVarChain :: Var -> Parser (String, CorbieType)
-checkVarChain (SimpleVar name) = checkVarDeclared name
+checkVarChain (SimpleVar nameTok) = checkVarDeclared nameTok
 checkVarChain (IndexVar inner slices) = do
   (key, innerType) <- checkVarChain inner
   if not (isIndexable innerType)
@@ -630,9 +633,9 @@ isZeroExpr (LitExpr (IntLit 0))     = return True
 isZeroExpr (LitExpr (FloatLit 0.0)) = return True
 isZeroExpr (UnaryExpr OpNeg e)      = isZeroExpr e
 isZeroExpr (UnaryExpr OpPos e)      = isZeroExpr e
-isZeroExpr (VarExpr (SimpleVar name)) = do
+isZeroExpr (VarExpr (SimpleVar nameTok)) = do
   st <- getState
-  case symtable_lookup_scoped name st of
+  case symtable_lookup_scoped (rawTokName nameTok) st of
     Just (key, _) -> return (isConstZeroKey key st)
     Nothing       -> return False
 isZeroExpr _ = return False
