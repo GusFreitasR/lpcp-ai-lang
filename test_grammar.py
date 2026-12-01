@@ -1,5 +1,8 @@
 import sys
 import re
+import shutil
+import subprocess
+import tempfile
 
 # Token classes corresponding to the scanner
 class Token:
@@ -2162,6 +2165,33 @@ try:
     sys.exit(1)
 except RuntimeEvalError as e:
     print(f"  PASS (RuntimeError): dynamic division by zero -> {e}")
+
+print("\n=== RUNNING HASKELL BUILD + PROBLEMS 1..6 ON THE REAL BINARY ===")
+ghc = shutil.which("ghc")
+if ghc is None:
+    print("  SKIP (Haskell): ghc not found in PATH")
+else:
+    lang_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corbieProgrammingLanguage")
+    with tempfile.TemporaryDirectory() as build_dir:
+        exe = os.path.join(build_dir, "parser.exe")
+        build = subprocess.run([ghc, "--make", "parser.hs", "Scanner.hs", "-outputdir", build_dir, "-o", exe],
+                               cwd=lang_dir, capture_output=True, text=True)
+        if build.returncode != 0:
+            print("  FAIL (Haskell build):")
+            print(build.stdout + build.stderr)
+            sys.exit(1)
+        print("  PASS (Haskell build): parser.hs compiled and linked")
+        marker = "=== Execution Output ===\n"
+        for path, stdin_lines, expected_out in problem_runs:
+            run = subprocess.run([exe, path], input="".join(line + "\n" for line in stdin_lines),
+                                 capture_output=True, text=True, timeout=60)
+            if marker not in run.stdout:
+                print(f"  FAIL (Haskell E2E): {path} produced no execution output")
+                print(run.stdout + run.stderr)
+                sys.exit(1)
+            out = run.stdout.split(marker, 1)[1].splitlines()
+            assert out == expected_out, f"{path} Haskell output mismatch!\n  Expected: {expected_out}\n  Got:      {out}"
+            print(f"  PASS (Haskell E2E): {path} -> {len(out)} lines verified")
 
 print("\nALL POSITIVE, NEGATIVE SYNTAX, NEGATIVE SEMANTIC, AND E2E EVALUATOR TESTS PASSED!")
 
