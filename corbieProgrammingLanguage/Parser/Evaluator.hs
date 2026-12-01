@@ -648,7 +648,16 @@ compareFrozen (EvList xs) (EvList ys)   = compareLists xs ys
       c <- compareFrozen u v
       if c == EQ then compareLists us vs else return c
 compareFrozen a b =
-  evalError ("cannot order values " ++ show a ++ " and " ++ show b)
+  evalError ("cannot order values of type " ++ frozenTypeName a ++ " and " ++ frozenTypeName b)
+
+frozenTypeName :: EvaluatorType -> String
+frozenTypeName (EvInt _)    = "int"
+frozenTypeName (EvFloat _)  = "float"
+frozenTypeName (EvBool _)   = "bool"
+frozenTypeName (EvString _) = "string"
+frozenTypeName (EvList _)   = "list"
+frozenTypeName (EvDict _)   = "dict"
+frozenTypeName EvVoid       = "void"
 
 -- =========================================================================
 -- Multiplicacao matricial (@ e dot)
