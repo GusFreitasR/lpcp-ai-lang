@@ -362,12 +362,12 @@ evalExprVal frames (DictExpr pairs)   = do
   vals <- mapM (\(k, e) -> (\v -> (k, v)) <$> evalExprVal frames e) pairs
   RtDict <$> liftIO (newIORef vals)
 evalExprVal frames (ListCompExpr valExpr varTok srcExpr mCond) = do
-  let varName = tokenName varTok
   srcVal <- evalExprVal frames srcExpr
   items <- toIterableItems srcVal
   results <- evalCompItems items
   RtList <$> liftIO (newIORef results)
   where
+    varName = tokenName varTok
     evalCompItems [] = return []
     evalCompItems (item : rest) = do
       lcFrames <- newFrame frames
