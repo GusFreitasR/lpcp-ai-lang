@@ -1,5 +1,6 @@
 module Parser.Tokens where
 
+import Numeric (showFFloat)
 import Scanner
 import Text.Parsec
 import Text.Parsec.Pos
@@ -57,7 +58,7 @@ showTokenReadable (Token _ tc) = case tc of
   Equal           -> "'=='"
   NotEqual        -> "'!='"
   IntLiteral n    -> "int " ++ show n
-  FloatLiteral f  -> "float " ++ show f
+  FloatLiteral f  -> "float " ++ formatFloat f
   StringLiteral s -> "string " ++ show s
   Identifier name -> "identifier '" ++ name ++ "'"
   LexicalError s  -> "lexical error " ++ show s
@@ -71,6 +72,9 @@ matchToken predicate = tokenPrim showTokenReadable update_pos getToken
 
 anyTok :: Parser Token
 anyTok = tokenPrim showTokenReadable update_pos Just
+
+formatFloat :: Double -> String
+formatFloat d = showFFloat Nothing d ""
 
 tokenName :: Token -> String
 tokenName (Token _ (Identifier name)) = name

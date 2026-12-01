@@ -209,16 +209,16 @@ funcCallStmt :: Parser Stmt
 funcCallStmt = do
   nameTok <- lookAhead idToken
   fc@(CallFunc fnName args) <- funcCallParser
-  expectSemiColonFor nameTok
   _ <- checkFuncCall fnName args
+  expectSemiColonFor nameTok
   return (FuncCallStmt fc)
 
 returnStmt :: Parser Stmt
 returnStmt = do
   retTok <- returnToken
   mExpr <- optionMaybe logicExpr
-  expectSemiColonFor retTok
   checkReturnStmt retTok mExpr
+  expectSemiColonFor retTok
   return (ReturnStmt mExpr)
 
 printStmt :: Parser Stmt
@@ -227,8 +227,8 @@ printStmt = do
   openParenToken
   value <- logicExpr
   closeParenToken
-  expectSemiColonFor pTok
   _ <- evalExpr value
+  expectSemiColonFor pTok
   return (PrintStmt value)
 
 constDeclStmt :: Parser Stmt

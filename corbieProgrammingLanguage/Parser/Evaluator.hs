@@ -7,10 +7,10 @@ module Parser.Evaluator
 import Data.Fixed (mod')
 import Data.IORef
 import Data.List (intercalate, isInfixOf, isPrefixOf)
-import System.IO (hFlush, stdout)
+import System.IO (hFlush, isEOF, stdout)
 import Text.Read (readMaybe)
 import Parser.Types
-import Parser.Tokens (tokenName)
+import Parser.Tokens (formatFloat, tokenName)
 import Parser.Semantic (coerceIntToFloat)
 
 -- | Monada simples de avaliacao com erros de execucao tratados sem excecoes IO.
@@ -103,7 +103,7 @@ thawVal (EvDict ps)  = do
 
 renderEvaluatorValue :: EvaluatorType -> String
 renderEvaluatorValue (EvInt n)    = show n
-renderEvaluatorValue (EvFloat n)  = show n
+renderEvaluatorValue (EvFloat n)  = formatFloat n
 renderEvaluatorValue (EvBool b)   = if b then "true" else "false"
 renderEvaluatorValue (EvString s) = s
 renderEvaluatorValue EvVoid       = "void"
@@ -362,12 +362,12 @@ evalExprVal frames (DictExpr pairs)   = do
   vals <- mapM (\(k, e) -> (\v -> (k, v)) <$> evalExprVal frames e) pairs
   RtDict <$> liftIO (newIORef vals)
 evalExprVal frames (ListCompExpr valExpr varTok srcExpr mCond) = do
-  let varName = tokenName varTok
   srcVal <- evalExprVal frames srcExpr
   items <- toIterableItems srcVal
   results <- evalCompItems items
   RtList <$> liftIO (newIORef results)
   where
+    varName = tokenName varTok
     evalCompItems [] = return []
     evalCompItems (item : rest) = do
       lcFrames <- newFrame frames
@@ -545,7 +545,7 @@ evalBinVal OpMul a b
 
 evalBinVal OpDiv _ (RtInt 0)     = evalError "division by zero"
 evalBinVal OpDiv _ (RtFloat 0.0) = evalError "division by zero"
-evalBinVal OpDiv (RtInt a) (RtInt b) = return (RtInt (a `quot` b))
+evalBinVal OpDiv (RtInt a) (RtInt b) = return (RtInt (a `div` b))
 evalBinVal OpDiv a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
@@ -648,7 +648,16 @@ compareFrozen (EvList xs) (EvList ys)   = compareLists xs ys
       c <- compareFrozen u v
       if c == EQ then compareLists us vs else return c
 compareFrozen a b =
-  evalError ("cannot order values " ++ show a ++ " and " ++ show b)
+  evalError ("cannot order values of type " ++ frozenTypeName a ++ " and " ++ frozenTypeName b)
+
+frozenTypeName :: EvaluatorType -> String
+frozenTypeName (EvInt _)    = "int"
+frozenTypeName (EvFloat _)  = "float"
+frozenTypeName (EvBool _)   = "bool"
+frozenTypeName (EvString _) = "string"
+frozenTypeName (EvList _)   = "list"
+frozenTypeName (EvDict _)   = "dict"
+frozenTypeName EvVoid       = "void"
 
 -- =========================================================================
 -- Multiplicacao matricial (@ e dot)
@@ -761,8 +770,10 @@ evalBuiltIn "input" args = do
       s <- expectString "input prompt" msg
       liftIO (putStr s >> hFlush stdout)
     _     -> evalError "'input' expects 0 or 1 argument"
-  line <- liftIO getLine
-  return (RtString line)
+  eof <- liftIO isEOF
+  if eof
+    then evalError "'input' reached end of input"
+    else RtString <$> liftIO getLine
 
 evalBuiltIn "len" [arg] =
   case arg of

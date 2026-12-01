@@ -2,7 +2,7 @@ module Parser.Pretty (prettyProgram, prettySymbolTable) where
 
 import Scanner (AlexPosn(..), Token(..), TokenClass(..))
 import Parser.Types
-import Parser.Tokens (tokenName)
+import Parser.Tokens (formatFloat, tokenName)
 
 data Tree = Tree String [Tree]
 
@@ -114,7 +114,7 @@ prettyTokenClass :: TokenClass -> String
 prettyTokenClass tokenClass = case tokenClass of
   Identifier name -> name
   IntLiteral value -> show value
-  FloatLiteral value -> show value
+  FloatLiteral value -> formatFloat value
   StringLiteral value -> show value
   BoolLiteral value -> show value
   _ -> show tokenClass
