@@ -247,7 +247,7 @@ constValParser = choice
   , do t@(Token _ (FloatLiteral n)) <- floatToken; return (LitExpr (FloatLit n), Just t)
   , do t@(Token _ (StringLiteral s)) <- stringToken; return (LitExpr (StringLit s), Just t)
   , do t@(Token _ (BoolLiteral b)) <- boolToken; return (LitExpr (BoolLit b), Just t)
-  , do t <- idToken; return (VarExpr (SimpleVar (tokenName t)), Just t)
+  , do t <- idToken; return (VarExpr (SimpleVar t), Just t)
   ]
 
 modelDefStmt :: Parser Stmt

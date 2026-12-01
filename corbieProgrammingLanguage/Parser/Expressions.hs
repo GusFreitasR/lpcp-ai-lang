@@ -98,7 +98,7 @@ varParser :: Parser (Var, Token)
 varParser = do
   baseTok <- idToken
   suffixes <- many varIndexSuffix
-  return (foldl IndexVar (SimpleVar (tokenName baseTok)) suffixes, baseTok)
+  return (foldl IndexVar (SimpleVar baseTok) suffixes, baseTok)
 
 varIndexSuffix :: Parser [Slice]
 varIndexSuffix = do

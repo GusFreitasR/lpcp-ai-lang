@@ -74,7 +74,7 @@ data Assign = AssignNode Var AssignOp Expr deriving (Eq, Show)
 data AssignOp = OpAssign | OpPlusAssign | OpMinusAssign | OpMultAssign | OpDivAssign
   deriving (Eq, Show)
 
-data Var = SimpleVar String | IndexVar Var [Slice] deriving (Eq, Show)
+data Var = SimpleVar Token | IndexVar Var [Slice] deriving (Eq, Show)
 
 data Slice = SliceSingle Expr | SliceFromTo (Maybe Expr) (Maybe Expr)
   deriving (Eq, Show)
