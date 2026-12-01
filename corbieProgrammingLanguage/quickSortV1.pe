@@ -35,7 +35,7 @@ def mergesort_1(lista) {
 # Programa Principal
 print("Digite os elementos separados por espaco:");
 entrada = input();
-dados = [to_int(x) for x in split(entrada, " ")];
+dados = split(entrada, " ");
 
 dados_ordenados = quicksort_1(dados);
 
