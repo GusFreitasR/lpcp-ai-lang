@@ -61,12 +61,12 @@ def mergesort_2(arr, l, r) {
 }
 def main() {
     print("Digite a quantidade de elementos:");
-    n = input();
+    n = to_int(input());
     
     lista = [];
     print("Digite os elementos inteiros:");
     for (k = 0; k < n; k += 1) {
-        val = input();
+        val = to_int(input());
         lista = lista + [val];
     }
     

@@ -7,10 +7,10 @@ module Parser.Evaluator
 import Data.Fixed (mod')
 import Data.IORef
 import Data.List (intercalate, isInfixOf, isPrefixOf)
-import System.IO (hFlush, stdout)
+import System.IO (hFlush, isEOF, stdout)
 import Text.Read (readMaybe)
 import Parser.Types
-import Parser.Tokens (tokenName)
+import Parser.Tokens (formatFloat, tokenName)
 import Parser.Semantic (coerceIntToFloat)
 
 -- | Monada simples de avaliacao com erros de execucao tratados sem excecoes IO.
@@ -103,7 +103,7 @@ thawVal (EvDict ps)  = do
 
 renderEvaluatorValue :: EvaluatorType -> String
 renderEvaluatorValue (EvInt n)    = show n
-renderEvaluatorValue (EvFloat n)  = show n
+renderEvaluatorValue (EvFloat n)  = formatFloat n
 renderEvaluatorValue (EvBool b)   = if b then "true" else "false"
 renderEvaluatorValue (EvString s) = s
 renderEvaluatorValue EvVoid       = "void"
@@ -761,8 +761,10 @@ evalBuiltIn "input" args = do
       s <- expectString "input prompt" msg
       liftIO (putStr s >> hFlush stdout)
     _     -> evalError "'input' expects 0 or 1 argument"
-  line <- liftIO getLine
-  return (RtString line)
+  eof <- liftIO isEOF
+  if eof
+    then evalError "'input' reached end of input"
+    else RtString <$> liftIO getLine
 
 evalBuiltIn "len" [arg] =
   case arg of
