@@ -51,7 +51,7 @@ prettyAssign (AssignNode var op expr) =
 
 prettyVar :: Var -> Tree
 prettyVar var = case var of
-  SimpleVar name -> Tree ("SimpleVar " ++ show name) []
+  SimpleVar nameTok -> Tree ("SimpleVar " ++ show (tokenName nameTok)) []
   IndexVar base slices -> Tree "IndexVar" (prettyVar base : map prettySlice slices)
 
 prettySlice :: Slice -> Tree
