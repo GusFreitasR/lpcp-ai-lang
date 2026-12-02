@@ -15763,8 +15763,8 @@ alex_action_43 = \p _ -> Token p MatrixMult
 alex_action_44 = \p _ -> Token p Caret
 alex_action_45 = \p _ -> Token p Less
 alex_action_46 = \p _ -> Token p Greater
-alex_action_47 = \p s -> Token p (FloatLiteral (read s))
-alex_action_48 = \p s -> Token p (IntLiteral (read s))
+alex_action_47 = parseFloatToken
+alex_action_48 = parseIntToken
 alex_action_49 = \p s -> Token p (StringLiteral (drop 1 (init s)))
 alex_action_50 = \p s -> Token p (Identifier s)
 alex_action_51 = \p s -> Token p (LexicalError s)
@@ -16061,3 +16061,18 @@ getTokens :: FilePath -> IO [Token]
 getTokens fn = do
   s <- readFile fn
   return (alexScanTokens s)
+
+parseIntToken :: AlexPosn -> String -> Token
+parseIntToken p s =
+  let n    = read s :: Integer
+      maxI = toInteger (maxBound :: Int)
+  in if n > maxI
+       then Token p (LexicalError ("numeric limit exceeded: integer literal " ++ s ++ " exceeds 64-bit signed int range (max " ++ show (maxBound :: Int) ++ ")"))
+       else Token p (IntLiteral (fromInteger n))
+
+parseFloatToken :: AlexPosn -> String -> Token
+parseFloatToken p s =
+  let d = read s :: Double
+  in if isInfinite d || isNaN d
+       then Token p (LexicalError ("numeric limit exceeded: float literal " ++ s ++ " exceeds 64-bit floating-point range"))
+       else Token p (FloatLiteral d)

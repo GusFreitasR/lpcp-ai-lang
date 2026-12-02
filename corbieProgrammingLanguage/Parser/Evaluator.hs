@@ -75,6 +75,18 @@ coerceToFloat (RtInt n)   = return (coerceIntToFloat n)
 coerceToFloat (RtFloat d) = return d
 coerceToFloat v           = evalError ("expected numeric value, got " ++ rtTypeName v)
 
+checkIntRange :: String -> Integer -> Eval Int
+checkIntRange ctx n
+  | n < toInteger (minBound :: Int) || n > toInteger (maxBound :: Int) =
+      evalError ("numeric limit exceeded in " ++ ctx ++ ": integer value out of 64-bit signed range")
+  | otherwise = return (fromInteger n)
+
+checkFloatFinite :: String -> Double -> Eval Double
+checkFloatFinite ctx d
+  | isInfinite d = evalError ("numeric limit exceeded in " ++ ctx ++ ": floating-point value out of range")
+  | isNaN d      = evalError ("invalid floating-point result (NaN) in " ++ ctx)
+  | otherwise    = return d
+
 freezeVal :: RtVal -> Eval EvaluatorType
 freezeVal (RtInt n)    = return (EvInt n)
 freezeVal (RtFloat d)  = return (EvFloat d)
@@ -388,8 +400,8 @@ evalExprVal frames (UnaryExpr OpNot e) = do
 evalExprVal frames (UnaryExpr OpNeg e) = do
   v <- evalExprVal frames e
   case v of
-    RtInt n   -> return (RtInt (-n))
-    RtFloat d -> return (RtFloat (-d))
+    RtInt n   -> RtInt <$> checkIntRange "unary '-'" (-(toInteger n))
+    RtFloat d -> RtFloat <$> checkFloatFinite "unary '-'" (-d)
     _         -> evalError ("unary '-' requires numeric operand, got " ++ rtTypeName v)
 evalExprVal frames (UnaryExpr OpPos e) = do
   v <- evalExprVal frames e
@@ -506,7 +518,7 @@ normalizeIndex idx len =
 -- =========================================================================
 
 evalBinVal :: BinOp -> RtVal -> RtVal -> Eval RtVal
-evalBinVal OpAdd (RtInt a) (RtInt b)       = return (RtInt (a + b))
+evalBinVal OpAdd (RtInt a) (RtInt b)       = RtInt <$> checkIntRange "'+'" (toInteger a + toInteger b)
 evalBinVal OpAdd (RtString a) (RtString b) = return (RtString (a ++ b))
 evalBinVal OpAdd (RtList r1) (RtList r2)   = do
   xs <- liftIO (readIORef r1)
@@ -516,7 +528,7 @@ evalBinVal OpAdd a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
       fb <- coerceToFloat b
-      return (RtFloat (fa + fb))
+      RtFloat <$> checkFloatFinite "'+'" (fa + fb)
   | otherwise = evalError ("operator '+' is not supported for " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
 evalBinVal OpCat (RtString a) (RtString b) = return (RtString (a ++ b))
@@ -527,50 +539,55 @@ evalBinVal OpCat (RtList r1) (RtList r2)   = do
 evalBinVal OpCat a b =
   evalError ("operator 'cat' is not supported for " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
-evalBinVal OpSub (RtInt a) (RtInt b) = return (RtInt (a - b))
+evalBinVal OpSub (RtInt a) (RtInt b) = RtInt <$> checkIntRange "'-'" (toInteger a - toInteger b)
 evalBinVal OpSub a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
       fb <- coerceToFloat b
-      return (RtFloat (fa - fb))
+      RtFloat <$> checkFloatFinite "'-'" (fa - fb)
   | otherwise = evalError ("operator '-' requires numeric operands, got " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
-evalBinVal OpMul (RtInt a) (RtInt b) = return (RtInt (a * b))
+evalBinVal OpMul (RtInt a) (RtInt b) = RtInt <$> checkIntRange "'*'" (toInteger a * toInteger b)
 evalBinVal OpMul a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
       fb <- coerceToFloat b
-      return (RtFloat (fa * fb))
+      RtFloat <$> checkFloatFinite "'*'" (fa * fb)
   | otherwise = evalError ("operator '*' requires numeric operands, got " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
 evalBinVal OpDiv _ (RtInt 0)     = evalError "division by zero"
 evalBinVal OpDiv _ (RtFloat 0.0) = evalError "division by zero"
-evalBinVal OpDiv (RtInt a) (RtInt b) = return (RtInt (a `div` b))
+evalBinVal OpDiv (RtInt a) (RtInt b) = RtInt <$> checkIntRange "'/'" (toInteger a `div` toInteger b)
 evalBinVal OpDiv a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
       fb <- coerceToFloat b
-      return (RtFloat (fa / fb))
+      RtFloat <$> checkFloatFinite "'/'" (fa / fb)
   | otherwise = evalError ("operator '/' requires numeric operands, got " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
 evalBinVal OpMod _ (RtInt 0)     = evalError "modulo by zero"
 evalBinVal OpMod _ (RtFloat 0.0) = evalError "modulo by zero"
-evalBinVal OpMod (RtInt a) (RtInt b) = return (RtInt (a `mod` b))
+evalBinVal OpMod (RtInt a) (RtInt b) = RtInt <$> checkIntRange "'%'" (toInteger a `mod` toInteger b)
 evalBinVal OpMod a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
       fb <- coerceToFloat b
-      return (RtFloat (mod' fa fb))
+      RtFloat <$> checkFloatFinite "'%'" (mod' fa fb)
   | otherwise = evalError ("operator '%' requires numeric operands, got " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
 evalBinVal OpPow (RtInt a) (RtInt b)
-  | b < 0     = return (RtFloat (coerceIntToFloat a ** coerceIntToFloat b))
-  | otherwise = return (RtInt (a ^ b))
+  | b < 0     = RtFloat <$> checkFloatFinite "'**'" (coerceIntToFloat a ** coerceIntToFloat b)
+  | b == 0    = return (RtInt 1)
+  | a == 0    = return (RtInt 0)
+  | a == 1    = return (RtInt 1)
+  | a == (-1) = return (RtInt (if even b then 1 else -1))
+  | b >= 64   = evalError "numeric limit exceeded in '**': integer value out of 64-bit signed range"
+  | otherwise = RtInt <$> checkIntRange "'**'" ((toInteger a) ^ b)
 evalBinVal OpPow a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a
       fb <- coerceToFloat b
-      return (RtFloat (fa ** fb))
+      RtFloat <$> checkFloatFinite "'**'" (fa ** fb)
   | otherwise = evalError ("operator '**' requires numeric operands, got " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
 evalBinVal OpEqual a b = do
@@ -726,18 +743,21 @@ dotFrozen xs ys = do
   pairs <- mapM mulPair (zip xs ys)
   foldlMNum pairs
   where
-    mulPair (EvInt u, EvInt v)     = return (EvInt (u * v))
-    mulPair (EvInt u, EvFloat v)   = return (EvFloat (coerceIntToFloat u * v))
-    mulPair (EvFloat u, EvInt v)   = return (EvFloat (u * coerceIntToFloat v))
-    mulPair (EvFloat u, EvFloat v) = return (EvFloat (u * v))
+    mulPair (EvInt u, EvInt v)     = EvInt <$> checkIntRange "dot/matmul" (toInteger u * toInteger v)
+    mulPair (EvInt u, EvFloat v)   = EvFloat <$> checkFloatFinite "dot/matmul" (coerceIntToFloat u * v)
+    mulPair (EvFloat u, EvInt v)   = EvFloat <$> checkFloatFinite "dot/matmul" (u * coerceIntToFloat v)
+    mulPair (EvFloat u, EvFloat v) = EvFloat <$> checkFloatFinite "dot/matmul" (u * v)
     mulPair _                      = evalError "matrix elements must be numeric"
-    addNum (EvInt u) (EvInt v)     = EvInt (u + v)
-    addNum (EvInt u) (EvFloat v)   = EvFloat (coerceIntToFloat u + v)
-    addNum (EvFloat u) (EvInt v)   = EvFloat (u + coerceIntToFloat v)
-    addNum (EvFloat u) (EvFloat v) = EvFloat (u + v)
-    addNum u _                     = u
+    addNum (EvInt u) (EvInt v)     = EvInt <$> checkIntRange "dot/matmul" (toInteger u + toInteger v)
+    addNum (EvInt u) (EvFloat v)   = EvFloat <$> checkFloatFinite "dot/matmul" (coerceIntToFloat u + v)
+    addNum (EvFloat u) (EvInt v)   = EvFloat <$> checkFloatFinite "dot/matmul" (u + coerceIntToFloat v)
+    addNum (EvFloat u) (EvFloat v) = EvFloat <$> checkFloatFinite "dot/matmul" (u + v)
+    addNum u _                     = return u
     foldlMNum []       = return (EvInt 0)
-    foldlMNum (z : zs) = return (foldl addNum z zs)
+    foldlMNum [z]      = return z
+    foldlMNum (z:w:zs) = do
+      s <- addNum z w
+      foldlMNum (s:zs)
 
 -- =========================================================================
 -- Chamadas de funcao e funcoes built-in
@@ -862,27 +882,31 @@ splitEvery k xs = take k xs : splitEvery k (drop k xs)
 
 toIntVal :: RtVal -> Eval RtVal
 toIntVal (RtInt n)    = return (RtInt n)
-toIntVal (RtFloat d)  = return (RtInt (truncate d))
+toIntVal (RtFloat d)  = do
+  d' <- checkFloatFinite "'to_int'" d
+  RtInt <$> checkIntRange "'to_int'" (truncate d' :: Integer)
 toIntVal (RtBool b)   = return (RtInt (if b then 1 else 0))
 toIntVal (RtString s) =
   let trimmed = dropWhile (== ' ') (reverse (dropWhile (== ' ') (reverse s)))
-  in case readMaybe trimmed :: Maybe Int of
-       Just n  -> return (RtInt n)
+  in case readMaybe trimmed :: Maybe Integer of
+       Just n  -> RtInt <$> checkIntRange "'to_int'" n
        Nothing -> case readMaybe trimmed :: Maybe Double of
-         Just d  -> return (RtInt (truncate d))
+         Just d  -> do
+           d' <- checkFloatFinite "'to_int'" d
+           RtInt <$> checkIntRange "'to_int'" (truncate d' :: Integer)
          Nothing -> evalError ("cannot convert string " ++ show s ++ " to int")
 toIntVal v = evalError ("cannot convert " ++ rtTypeName v ++ " to int")
 
 toFloatVal :: RtVal -> Eval RtVal
 toFloatVal (RtInt n)    = return (RtFloat (coerceIntToFloat n))
-toFloatVal (RtFloat d)  = return (RtFloat d)
+toFloatVal (RtFloat d)  = RtFloat <$> checkFloatFinite "'to_float'" d
 toFloatVal (RtBool b)   = return (RtFloat (if b then 1.0 else 0.0))
 toFloatVal (RtString s) =
   let trimmed = dropWhile (== ' ') (reverse (dropWhile (== ' ') (reverse s)))
   in case readMaybe trimmed :: Maybe Double of
-       Just d  -> return (RtFloat d)
-       Nothing -> case readMaybe trimmed :: Maybe Int of
-         Just n  -> return (RtFloat (coerceIntToFloat n))
+       Just d  -> RtFloat <$> checkFloatFinite "'to_float'" d
+       Nothing -> case readMaybe trimmed :: Maybe Integer of
+         Just n  -> RtFloat <$> checkFloatFinite "'to_float'" (fromInteger n)
          Nothing -> evalError ("cannot convert string " ++ show s ++ " to float")
 toFloatVal v = evalError ("cannot convert " ++ rtTypeName v ++ " to float")
 

@@ -1,8 +1,12 @@
 import sys
+import math
 import re
 import shutil
 import subprocess
 import tempfile
+
+INT64_MIN = -(1 << 63)
+INT64_MAX = (1 << 63) - 1
 
 # Token classes corresponding to the scanner
 class Token:
@@ -102,9 +106,17 @@ def scan(source):
                 m = re.match(r'(\d+\.\d+|\d+)', line[i:])
                 val_str = m.group(1)
                 if '.' in val_str:
-                    tokens.append(Token(pos, 'FloatLiteral', float(val_str)))
+                    fval = float(val_str)
+                    if not math.isfinite(fval):
+                        tokens.append(Token(pos, 'LexicalError', f"numeric limit exceeded: float literal {val_str} exceeds 64-bit floating-point range"))
+                    else:
+                        tokens.append(Token(pos, 'FloatLiteral', fval))
                 else:
-                    tokens.append(Token(pos, 'IntLiteral', int(val_str)))
+                    ival = int(val_str)
+                    if ival > INT64_MAX:
+                        tokens.append(Token(pos, 'LexicalError', f"numeric limit exceeded: integer literal {val_str} exceeds 64-bit signed int range (max {INT64_MAX})"))
+                    else:
+                        tokens.append(Token(pos, 'IntLiteral', ival))
                 i += len(val_str)
                 col += len(val_str)
                 continue
@@ -1220,6 +1232,18 @@ class Evaluator:
     def coerce_int_to_float(self, n):
         return float(n)
 
+    def check_int_range(self, ctx, n):
+        if n < INT64_MIN or n > INT64_MAX:
+            raise RuntimeEvalError(f"numeric limit exceeded in {ctx}: integer value out of 64-bit signed range")
+        return n
+
+    def check_float_finite(self, ctx, d):
+        if math.isinf(d):
+            raise RuntimeEvalError(f"numeric limit exceeded in {ctx}: floating-point value out of range")
+        if math.isnan(d):
+            raise RuntimeEvalError(f"invalid floating-point result (NaN) in {ctx}")
+        return d
+
     def render(self, v):
         if v is None:
             return "void"
@@ -1455,7 +1479,11 @@ class Evaluator:
                 return not v
             if not self.is_num(v):
                 raise RuntimeEvalError("unary +/- requires numeric operand")
-            return -v if op == 'OpNeg' else +v
+            if op == 'OpNeg':
+                if isinstance(v, int):
+                    return self.check_int_range("unary '-'", -v)
+                return self.check_float_finite("unary '-'", -v)
+            return +v
         if kind == 'BinaryOp':
             _, op, left, right = e
             if op == 'OpAnd':
@@ -1486,9 +1514,9 @@ class Evaluator:
     def eval_bin_val(self, op, a, b):
         if op == 'OpAdd':
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return a + b
+                return self.check_int_range("'+'", a + b)
             if self.is_num(a) and self.is_num(b):
-                return self.coerce_int_to_float(a) + self.coerce_int_to_float(b)
+                return self.check_float_finite("'+'", self.coerce_int_to_float(a) + self.coerce_int_to_float(b))
             if isinstance(a, str) and isinstance(b, str):
                 return a + b
             if isinstance(a, list) and isinstance(b, list):
@@ -1500,30 +1528,46 @@ class Evaluator:
             raise RuntimeEvalError("incompatible types for 'cat'")
         if op == 'OpSub':
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return a - b
-            return self.coerce_int_to_float(a) - self.coerce_int_to_float(b)
+                return self.check_int_range("'-'", a - b)
+            return self.check_float_finite("'-'", self.coerce_int_to_float(a) - self.coerce_int_to_float(b))
         if op == 'OpMul':
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return a * b
-            return self.coerce_int_to_float(a) * self.coerce_int_to_float(b)
+                return self.check_int_range("'*'", a * b)
+            return self.check_float_finite("'*'", self.coerce_int_to_float(a) * self.coerce_int_to_float(b))
         if op == 'OpDiv':
             if b == 0:
                 raise RuntimeEvalError("division by zero")
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return a // b  
-            return self.coerce_int_to_float(a) / self.coerce_int_to_float(b)
+                return self.check_int_range("'/'", a // b)
+            return self.check_float_finite("'/'", self.coerce_int_to_float(a) / self.coerce_int_to_float(b))
         if op == 'OpMod':
             if b == 0:
                 raise RuntimeEvalError("modulo by zero")
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return a % b
-            return self.coerce_int_to_float(a) % self.coerce_int_to_float(b)
+                return self.check_int_range("'%'", a % b)
+            return self.check_float_finite("'%'", self.coerce_int_to_float(a) % self.coerce_int_to_float(b))
         if op == 'OpPow':
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
                 if b < 0:
-                    return self.coerce_int_to_float(a) ** self.coerce_int_to_float(b)
-                return a ** b
-            return self.coerce_int_to_float(a) ** self.coerce_int_to_float(b)
+                    try:
+                        return self.check_float_finite("'**'", self.coerce_int_to_float(a) ** self.coerce_int_to_float(b))
+                    except OverflowError:
+                        raise RuntimeEvalError("numeric limit exceeded in '**': floating-point value out of range")
+                if b == 0:
+                    return 1
+                if a == 0:
+                    return 0
+                if a == 1:
+                    return 1
+                if a == -1:
+                    return 1 if b % 2 == 0 else -1
+                if b >= 64:
+                    raise RuntimeEvalError("numeric limit exceeded in '**': integer value out of 64-bit signed range")
+                return self.check_int_range("'**'", a ** b)
+            try:
+                return self.check_float_finite("'**'", self.coerce_int_to_float(a) ** self.coerce_int_to_float(b))
+            except OverflowError:
+                raise RuntimeEvalError("numeric limit exceeded in '**': floating-point value out of range")
         if op == 'Equal':
             return self.values_equal(a, b)
         if op == 'NotEqual':
@@ -1571,7 +1615,12 @@ class Evaluator:
             acc = 0
             has_float = any(isinstance(x, float) for x in u + v)
             for x, y in zip(u, v):
-                acc = (float(acc) + float(x) * float(y)) if has_float else (acc + x * y)
+                if has_float:
+                    prod = self.check_float_finite("dot/matmul", float(x) * float(y))
+                    acc = self.check_float_finite("dot/matmul", float(acc) + prod)
+                else:
+                    prod = self.check_int_range("dot/matmul", x * y)
+                    acc = self.check_int_range("dot/matmul", acc + prod)
             return acc
         if not a_2d and not b_2d:
             return dot_vec(a, b)
@@ -1643,17 +1692,43 @@ class Evaluator:
         if name in ('to_int', 'int'):
             v = args[0]
             if isinstance(v, bool): return 1 if v else 0
-            if isinstance(v, int): return v
-            if isinstance(v, float): return int(v)
+            if isinstance(v, int): return self.check_int_range("'to_int'", v)
+            if isinstance(v, float):
+                self.check_float_finite("'to_int'", v)
+                try:
+                    return self.check_int_range("'to_int'", int(v))
+                except OverflowError:
+                    raise RuntimeEvalError("numeric limit exceeded in 'to_int': integer value out of 64-bit signed range")
             if isinstance(v, str):
-                try: return int(v.strip())
-                except ValueError: return int(float(v.strip()))
+                try:
+                    return self.check_int_range("'to_int'", int(v.strip()))
+                except ValueError:
+                    try:
+                        d = float(v.strip())
+                    except ValueError:
+                        raise RuntimeEvalError(f"cannot convert string {v!r} to int")
+                    self.check_float_finite("'to_int'", d)
+                    return self.check_int_range("'to_int'", int(d))
             raise RuntimeEvalError(f"cannot convert {v!r} to int")
         if name in ('to_float', 'float'):
             v = args[0]
             if isinstance(v, bool): return 1.0 if v else 0.0
-            if isinstance(v, (int, float)): return float(v)
-            if isinstance(v, str): return float(v.strip())
+            if isinstance(v, int):
+                try:
+                    return self.check_float_finite("'to_float'", float(v))
+                except OverflowError:
+                    raise RuntimeEvalError("numeric limit exceeded in 'to_float': floating-point value out of range")
+            if isinstance(v, float):
+                return self.check_float_finite("'to_float'", v)
+            if isinstance(v, str):
+                s_tr = v.strip()
+                try:
+                    return self.check_float_finite("'to_float'", float(s_tr))
+                except ValueError:
+                    try:
+                        return self.check_float_finite("'to_float'", float(int(s_tr)))
+                    except (ValueError, OverflowError):
+                        raise RuntimeEvalError(f"cannot convert string {v!r} to float")
             raise RuntimeEvalError(f"cannot convert {v!r} to float")
         if name in ('to_string', 'str'):
             return self.render(args[0])
@@ -1664,7 +1739,9 @@ class Evaluator:
 def check_lexical_errors(toks):
     for t in toks:
         if t.cls == 'LexicalError':
-            raise ValueError(f"Lexical error at {t.pos}: unexpected character {t.val!r}")
+            if isinstance(t.val, str) and len(t.val) == 1:
+                raise ValueError(f"Lexical error at {t.pos}: unexpected character {t.val!r}")
+            raise ValueError(f"Lexical error at {t.pos}: {t.val}")
 
 # Parse quickSortV1
 p1 = Parser(v1_toks)
@@ -2165,6 +2242,56 @@ try:
     sys.exit(1)
 except RuntimeEvalError as e:
     print(f"  PASS (RuntimeError): dynamic division by zero -> {e}")
+
+# Numeric limit / overflow checks (lexical and runtime)
+boundary_toks = scan("mx = 9223372036854775807; mn = (-9223372036854775807) - 1; print(mx); print(mn);")
+check_lexical_errors(boundary_toks)
+boundary_ast = Parser(boundary_toks).parse_program()
+boundary_out = Evaluator().execute_program(boundary_ast)
+assert boundary_out == ["9223372036854775807", "-9223372036854775808"], f"Boundary mismatch: {boundary_out}"
+print("  PASS (NumericBounds): 64-bit signed int min/max boundaries accepted")
+
+lexical_limit_cases = [
+    ("Huge integer literal (10^62)", f"x = {'1' + '0' * 62};"),
+    ("Integer literal maxBound + 1", "x = 9223372036854775808;"),
+    ("Float literal overflow", f"x = {'1' + '0' * 310}.0;"),
+]
+for name, code in lexical_limit_cases:
+    try:
+        toks = scan(code)
+        check_lexical_errors(toks)
+        print(f"  FAILED TO REJECT lexical limit: {name}")
+        sys.exit(1)
+    except ValueError as e:
+        assert "numeric limit exceeded" in str(e), f"Unexpected lexical error message for {name}: {e}"
+        print(f"  PASS (LexicalLimit): {name} -> {e}")
+
+runtime_limit_cases = [
+    ("Int addition overflow", "x = 9223372036854775807 + 1;"),
+    ("Int subtraction underflow", "mn = (-9223372036854775807) - 1; x = mn - 1;"),
+    ("Int multiplication overflow", "x = 9223372036854775807 * 2;"),
+    ("Int power overflow (10 ** 30)", "x = 10 ** 30;"),
+    ("Int power overflow (2 ** 1000000)", "x = 2 ** 1000000;"),
+    ("Unary negation on minBound", "mn = (-9223372036854775807) - 1; x = -mn;"),
+    ("Int division overflow (minBound / -1)", "mn = (-9223372036854775807) - 1; x = mn / (-1);"),
+    ("Float multiplication overflow", "x = (10.0 ** 200) * (10.0 ** 200);"),
+    ("Float power overflow", "x = 10.0 ** 400;"),
+    ("Dot product int overflow", "x = dot([9223372036854775807], [2]);"),
+    ("to_int string overflow", 'x = to_int("99999999999999999999999999999");'),
+    ("to_int float overflow", "x = to_int(10.0 ** 30);"),
+    ("to_float string overflow", f'x = to_float("{"1" + "0" * 400}.0");'),
+]
+for name, code in runtime_limit_cases:
+    try:
+        toks = scan(code)
+        check_lexical_errors(toks)
+        ast = Parser(toks).parse_program()
+        Evaluator().execute_program(ast)
+        print(f"  FAILED TO REJECT runtime limit: {name}")
+        sys.exit(1)
+    except RuntimeEvalError as e:
+        assert "numeric limit exceeded" in str(e), f"Unexpected runtime error message for {name}: {e}"
+        print(f"  PASS (RuntimeLimit): {name} -> {e}")
 
 print("\n=== RUNNING HASKELL BUILD + PROBLEMS 1..6 ON THE REAL BINARY ===")
 ghc = shutil.which("ghc")
