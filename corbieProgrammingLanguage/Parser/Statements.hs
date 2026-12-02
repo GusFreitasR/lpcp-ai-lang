@@ -243,7 +243,11 @@ constDeclStmt = do
 
 constValParser :: Parser (Expr, Maybe Token)
 constValParser = choice
-  [ do t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit n), Just t)
+  [ do { _ <- minusToken; t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit (-n)), Just t) }
+  , do { _ <- minusToken; t@(Token _ (FloatLiteral n)) <- intToken; return (LitExpr (FloatLit (-n)), Just t) }
+  , do { _ <- plusToken; t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit (n)), Just t) }
+  , do { _ <- plusToken; t@(Token _ (FloatLiteral n)) <- intToken; return (LitExpr (FloatLit (n)), Just t) }
+  , do t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit n), Just t)
   , do t@(Token _ (FloatLiteral n)) <- floatToken; return (LitExpr (FloatLit n), Just t)
   , do t@(Token _ (StringLiteral s)) <- stringToken; return (LitExpr (StringLit s), Just t)
   , do t@(Token _ (BoolLiteral b)) <- boolToken; return (LitExpr (BoolLit b), Just t)
