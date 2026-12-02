@@ -1,0 +1,8 @@
+def main() {
+    valores = [1, 2, 3, 4];
+    matriz = reshape(valores, [2, 2]);
+    resultado = dot(matriz, [10, 20]);
+    print(matriz);
+    print(resultado);
+}
+main();

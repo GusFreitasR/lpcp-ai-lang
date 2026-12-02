@@ -1,0 +1,6 @@
+def main() {
+    valor = 10;
+    valor = 25;
+    print(valor);
+}
+main();

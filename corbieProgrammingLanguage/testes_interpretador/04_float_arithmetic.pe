@@ -1,0 +1,7 @@
+def main() {
+    resultado = 3.5 + 1.25;
+    print(resultado);
+}
+main();
+
+# result = 4.75

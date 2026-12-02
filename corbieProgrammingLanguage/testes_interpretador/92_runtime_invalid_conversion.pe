@@ -1,0 +1,5 @@
+def main() {
+    valor = to_int("nao_e_numero");
+    print(valor);
+}
+main();

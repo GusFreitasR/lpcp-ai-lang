@@ -1,0 +1,8 @@
+def dobro(numero) {
+    return numero * 2;
+}
+def main() {
+    resultado = dobro(7);
+    print(resultado);
+}
+main();

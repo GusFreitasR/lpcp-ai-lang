@@ -1,0 +1,7 @@
+def main() {
+    nome = "Corbie";
+    versao = 2;
+    mensagem = nome cat " " cat to_string(versao);
+    print(mensagem);
+}
+main();

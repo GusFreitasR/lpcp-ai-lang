@@ -1,0 +1,8 @@
+def main() {
+    contador = 1;
+    while (contador <= 3) {
+        print(contador);
+        contador += 1;
+    }
+}
+main();

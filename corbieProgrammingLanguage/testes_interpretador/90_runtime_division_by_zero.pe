@@ -1,0 +1,6 @@
+def main() {
+    divisor = 0;
+    resultado = 10 / divisor;
+    print(resultado);
+}
+main();

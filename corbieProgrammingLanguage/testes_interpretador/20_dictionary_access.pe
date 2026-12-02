@@ -1,0 +1,7 @@
+def main() {
+    pessoa = {"nome": "Lia", "idade": 20};
+    print(pessoa["nome"]);
+    print(pessoa["idade"]);
+    print("nome" in pessoa);
+}
+main();

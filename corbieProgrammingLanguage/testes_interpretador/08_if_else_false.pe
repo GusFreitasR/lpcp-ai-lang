@@ -1,0 +1,9 @@
+def main() {
+    nota = 5;
+    if (nota >= 7) {
+        print("aprovado");
+    } else {
+        print("reprovado");
+    }
+}
+main();

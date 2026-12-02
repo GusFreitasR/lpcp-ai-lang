@@ -1,0 +1,9 @@
+def main() {
+    numeros = [2, 4, 6];
+    soma = 0;
+    for (n in numeros) {
+        soma += n;
+    }
+    print(soma);
+}
+main();

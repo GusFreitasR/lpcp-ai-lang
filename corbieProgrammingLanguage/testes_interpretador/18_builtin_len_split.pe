@@ -1,0 +1,8 @@
+def main() {
+    texto = "ana bia caio";
+    partes = split(texto, " ");
+    print(len(texto));
+    print(len(partes));
+    print(partes);
+}
+main();

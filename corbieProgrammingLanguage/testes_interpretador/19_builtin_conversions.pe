@@ -1,0 +1,9 @@
+def main() {
+    inteiro = to_int("42");
+    decimal = to_float("3.5");
+    logico = to_bool(1);
+    print(inteiro);
+    print(decimal);
+    print(logico);
+}
+main();

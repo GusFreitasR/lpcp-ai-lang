@@ -1,0 +1,5 @@
+def main() {
+    valores = [10, 20];
+    print(valores[5]);
+}
+main();

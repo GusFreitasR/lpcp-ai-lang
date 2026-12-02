@@ -1,0 +1,7 @@
+def main() {
+    resultado = 2 ** 3 ** 2;
+    print(resultado);
+}
+main();
+
+# result é 512
