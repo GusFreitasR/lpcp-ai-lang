@@ -66,6 +66,10 @@
 <const_decl> → "const" <id> "=" <const_val>
 
 <const_val> → <literal>
+            | "-" <int_literal>
+            | "-" <float_literal>
+            | "+" <int_literal>
+            | "+" <float_literal>
             | <id>
 
 <assign> → <var> <assign_op> <logic_expr>

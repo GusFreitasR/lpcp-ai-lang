@@ -243,10 +243,22 @@ constDeclStmt = do
 
 constValParser :: Parser (Expr, Maybe Token)
 constValParser = choice
-  [ do { _ <- minusToken; t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit (-n)), Just t) }
-  , do { _ <- minusToken; t@(Token _ (FloatLiteral n)) <- intToken; return (LitExpr (FloatLit (-n)), Just t) }
-  , do { _ <- plusToken; t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit (n)), Just t) }
-  , do { _ <- plusToken; t@(Token _ (FloatLiteral n)) <- intToken; return (LitExpr (FloatLit (n)), Just t) }
+  [ do
+      signTok <- minusToken
+      choice
+        [ do Token _ (IntLiteral n) <- intToken
+             return (LitExpr (IntLit (-n)), Just (Token (tokPos signTok) (IntLiteral (-n))))
+        , do Token _ (FloatLiteral n) <- floatToken
+             return (LitExpr (FloatLit (-n)), Just (Token (tokPos signTok) (FloatLiteral (-n))))
+        ]
+  , do
+      signTok <- plusToken
+      choice
+        [ do Token _ (IntLiteral n) <- intToken
+             return (LitExpr (IntLit n), Just (Token (tokPos signTok) (IntLiteral n)))
+        , do Token _ (FloatLiteral n) <- floatToken
+             return (LitExpr (FloatLit n), Just (Token (tokPos signTok) (FloatLiteral n)))
+        ]
   , do t@(Token _ (IntLiteral n)) <- intToken; return (LitExpr (IntLit n), Just t)
   , do t@(Token _ (FloatLiteral n)) <- floatToken; return (LitExpr (FloatLit n), Just t)
   , do t@(Token _ (StringLiteral s)) <- stringToken; return (LitExpr (StringLit s), Just t)

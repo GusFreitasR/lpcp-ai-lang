@@ -422,6 +422,16 @@ class Parser:
 
     def parse_const_val(self):
         tok = self.current()
+        if tok and tok.cls in ('Minus', 'Plus'):
+            sign_tok = tok
+            self.pos += 1
+            num_tok = self.current()
+            if num_tok and num_tok.cls in ('IntLiteral', 'FloatLiteral'):
+                self.pos += 1
+                val = -num_tok.val if sign_tok.cls == 'Minus' else num_tok.val
+                resolved_tok = Token(sign_tok.pos, num_tok.cls, val)
+                return (('LitExpr', (num_tok.cls, val)), resolved_tok)
+            raise SyntaxError(f"Expected numeric literal after sign in const declaration, got {num_tok}")
         if tok and tok.cls in ('IntLiteral', 'FloatLiteral', 'StringLiteral', 'BoolLiteral'):
             self.pos += 1
             return (('LitExpr', (tok.cls, tok.val)), tok)
@@ -2049,6 +2059,7 @@ print("\n=== RUNNING NEGATIVE SYNTAX TESTS (MUST REJECT) ===")
 negative_syntax_cases = [
     ("Empty enum definition", "enum Empty {}"),
     ("Const declaration with complex expression", "const BAD = 1 + 2;"),
+    ("Const declaration with signed non-numeric literal", "const BAD = -true;"),
     ("Empty assignment RHS", "x = ;"),
     ("Disallowed var keyword", "var x : int = 10;"),
     ("Unterminated block (missing '}')", "def f() {\n    x = 1;\n"),
@@ -2099,6 +2110,8 @@ negative_semantic_cases = [
     ("Duplicate enum reports line 2 (not line 3)", "enum Cor { Vermelho, Azul }\nenum Cor { Verde }\nx = 1;"),
     ("Division by zero literal", "x = 10 / 0;"),
     ("Division by zero constant", "const Z = 0; x = 10 / Z;"),
+    ("Division by negative zero int constant", "const Z = -0; x = 10 / Z;"),
+    ("Division by negative zero float constant", "const Z = -0.0; x = 10 / Z;"),
     ("Division by chained zero constant", "const Z = 0; const Z2 = Z; x = 10 / Z2;"),
     ("Modulo by local float zero constant", "def f() { const Z = 0.0; return 10 % Z; }"),
     ("Division by shadowed local zero constant", "const A = 1; def f() { const A = 0; return 10 / A; }"),
@@ -2207,6 +2220,9 @@ haskell_scope_runs = [
      ["1", "2", "100"]),
     ("D: parameter shadows global", "x = 1;\ndef f(x) { return x; }\nprint(f(2));\nprint(x);\n",
      ["2", "1"]),
+    ("A: signed const int and float",
+     "const A = -5;\nconst B = -1.5;\nconst C = +10;\nconst D = +2.5;\nprint(A);\nprint(B);\nprint(C);\nprint(D);\n",
+     ["-5", "-1.5", "10", "2.5"]),
 ]
 
 for path, stdin_lines, expected_out in problem_runs:
@@ -2244,6 +2260,20 @@ runtime_tests = [
         print(m);
         print(dot([1, 2.5], [2, 4]));
     """, [], ["[10, 25, 30]", "[[5], [11]]", "12.0"]),
+    ("Signed numeric const int and float", """
+        const A = -5;
+        const B = -1.5;
+        const C = +10;
+        const D = +2.5;
+        const E = B;
+        const MIN_LIT = -9223372036854775807;
+        print(A);
+        print(B);
+        print(C);
+        print(D);
+        print(E);
+        print(MIN_LIT);
+    """, [], ["-5", "-1.5", "10", "2.5", "-1.5", "-9223372036854775807"]),
 ]
 for name, code, stdin_lines, expected_out in runtime_tests:
     toks = scan(code)
@@ -2287,6 +2317,8 @@ lexical_limit_cases = [
     ("Huge integer literal (10^62)", f"x = {'1' + '0' * 62};"),
     ("Integer literal maxBound + 1", "x = 9223372036854775808;"),
     ("Float literal overflow", f"x = {'1' + '0' * 310}.0;"),
+    ("Const negative integer literal overflow (-maxBound - 1)", "const X = -9223372036854775808;"),
+    ("Const negative float literal overflow", f"const X = -{'1' + '0' * 310}.0;"),
 ]
 for name, code in lexical_limit_cases:
     try:
