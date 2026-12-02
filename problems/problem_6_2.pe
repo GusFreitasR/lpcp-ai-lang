@@ -1,0 +1,74 @@
+# Arvore Binaria de Busca com dicionarios, contador de repeticoes e impressao recursiva
+def inserir(no, chave) {
+    if (not to_bool(no)) {
+        return {"chave": chave, "qtd": 1, "esq": {}, "dir": {}};
+    }
+    if (chave < no["chave"]) {
+        no["esq"] = inserir(no["esq"], chave);
+    } else if (chave > no["chave"]) {
+        no["dir"] = inserir(no["dir"], chave);
+    } else {
+        no["qtd"] += 1;
+    }
+    return no;
+}
+
+def extremo(no, lado, nivel) {
+    if (not to_bool(no[lado])) {
+        return {"chave": no["chave"], "qtd": no["qtd"], "nivel": nivel};
+    }
+    return extremo(no[lado], lado, nivel + 1);
+}
+
+def formatar_no(no) {
+    texto = to_string(no["chave"]);
+    if (no["qtd"] > 1) {
+        return texto cat " (x" cat to_string(no["qtd"]) cat ")";
+    }
+    return texto;
+}
+
+def coletar_nivel(no, nivel_alvo) {
+    if (not to_bool(no)) {
+        return [];
+    }
+    if (nivel_alvo == 0) {
+        return [formatar_no(no)];
+    }
+    return coletar_nivel(no["esq"], nivel_alvo - 1) cat coletar_nivel(no["dir"], nivel_alvo - 1);
+}
+
+def imprimir_niveis(arvore, nivel) {
+    chaves = coletar_nivel(arvore, nivel);
+    if (not to_bool(chaves)) {
+        return;
+    }
+    print("Nivel " cat to_string(nivel) cat ": " cat to_string(chaves));
+    imprimir_niveis(arvore, nivel + 1);
+}
+
+valores = [to_int(v) for v in split(input(), " ")];
+if (not to_bool(valores)) {
+    print("Sequencia vazia");
+} else {
+    arvore = {};
+    for (v in valores) {
+        arvore = inserir(arvore, v);
+    }
+
+    buscas = [
+        {"rotulo": "minima", "lado": "esq"},
+        {"rotulo": "maxima", "lado": "dir"}
+    ];
+    for (busca in buscas) {
+        res = extremo(arvore, busca["lado"], 0);
+        extra = "";
+        if (res["qtd"] > 1) {
+            extra = ", qtd " cat to_string(res["qtd"]);
+        }
+        print("Chave " cat busca["rotulo"] cat ": " cat to_string(res["chave"]) cat " (nivel " cat to_string(res["nivel"]) cat extra cat ")");
+    }
+
+    print("Arvore nivel a nivel:");
+    imprimir_niveis(arvore, 0);
+}
