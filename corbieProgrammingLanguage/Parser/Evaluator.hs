@@ -174,11 +174,11 @@ assignSimple name op rhs frames = do
           liftIO (modifyIORef' frame (upsertBinding name (VarBind newVal False)))
 
 rootVarName :: Var -> String
-rootVarName (SimpleVar name)   = name
-rootVarName (IndexVar inner _) = rootVarName inner
+rootVarName (SimpleVar nameTok) = tokenName nameTok
+rootVarName (IndexVar inner _)  = rootVarName inner
 
 assignVar :: Var -> AssignOp -> RtVal -> [ScopeFrame] -> Eval ()
-assignVar (SimpleVar name) op rhs frames = assignSimple name op rhs frames
+assignVar (SimpleVar nameTok) op rhs frames = assignSimple (tokenName nameTok) op rhs frames
 assignVar var@(IndexVar inner slices) op rhs frames = do
   let rootName = rootVarName var
   rootFound <- lookupBinding rootName frames
@@ -250,9 +250,9 @@ execStmt frames (FuncDefStmt name params body) = do
   defineInCurrentFrame name (FuncBind params body frames) frames
   return Next
 execStmt frames (ModelDefStmt name body) = do
+  defineInCurrentFrame name (VarBind (RtString name) True) frames
   modelFrames <- newFrame frames
   _ <- execStmts modelFrames body
-  defineInCurrentFrame name (VarBind (RtString name) True) frames
   return Next
 execStmt frames (EnumDefStmt name members) = do
   defineInCurrentFrame name (VarBind (RtString name) True) frames
@@ -425,7 +425,8 @@ evalExprVal frames (BinaryExpr op leftExpr rightExpr) = do
 -- =========================================================================
 
 evalVarVal :: [ScopeFrame] -> Var -> Eval RtVal
-evalVarVal frames (SimpleVar name) = do
+evalVarVal frames (SimpleVar nameTok) = do
+  let name = tokenName nameTok
   found <- lookupBinding name frames
   case found of
     Just (_, VarBind val _) -> return val

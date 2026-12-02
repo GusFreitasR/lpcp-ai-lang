@@ -1510,7 +1510,7 @@ class Evaluator:
             if b == 0:
                 raise RuntimeEvalError("division by zero")
             if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-                return a // b  # floors like Haskell div, consistent with %
+                return a // b  
             return self.coerce_int_to_float(a) / self.coerce_int_to_float(b)
         if op == 'OpMod':
             if b == 0:
@@ -2100,6 +2100,38 @@ problem_runs = [
     ]),
 ]
 
+haskell_scope_runs = [
+    ("A: undeclared variable", "print(x);\n",
+     ["Semantic error at line 1, column 7: undeclared variable 'x'"]),
+    ("A: undeclared variable in multi-line dict", 'd = {\n  "a": 1,\n  "b": nada\n};\n',
+     ["Semantic error at line 3, column 8: undeclared variable 'nada'"]),
+    ("A: if block variable does not leak", "if (true) { a = 1; }\nprint(a);\n",
+     ["Semantic error at line 2, column 7: undeclared variable 'a'"]),
+    ("A: function used as variable", "def f() { return 1; }\nx = f;\n",
+     ["Semantic error at line 2, column 5: 'f' is a function, not a variable"]),
+    ("A: parameter called as function", "def h() { return 1; }\ndef f(h) { return h(); }\nprint(f(5));\n",
+     ["Semantic error: 'h' is a variable, not a function (at line 2, column 22)"]),
+    ("A: model visible in its own body", "model M { print(M); }\n",
+     ["M"]),
+    ("B: duplicate const in same scope", "const X = 1;\nconst X = 2;\n",
+     ["Semantic error at line 2, column 7: variable already declared"]),
+    ("B: const duplicating parameter", "def f(a) { const a = 1; return a; }\n",
+     ["Semantic error at line 1, column 18: variable already declared"]),
+    ("C: lexical scope between sibling functions",
+     "def g() { x = 2; return x; }\ndef f() { x = 1; y = g(); return x + y; }\nprint(f());\n",
+     ["3"]),
+    ("C: same name with different types in sibling functions",
+     'def f() { x = 1; return x + 1; }\ndef g() { x = "a"; return x cat "b"; }\nprint(f());\nprint(g());\n',
+     ["2", "ab"]),
+    ("D: four nested shadowing levels",
+     'v = "g";\ndef f() { const v = "f"; def g() { const v = "g2"; if (true) { const v = "if"; print(v); } print(v); } g(); print(v); }\nf();\nprint(v);\n',
+     ["if", "g2", "f", "g"]),
+    ("D: for-in variable shadows outer", "e = 100;\nfor (e in [1, 2]) { print(e); }\nprint(e);\n",
+     ["1", "2", "100"]),
+    ("D: parameter shadows global", "x = 1;\ndef f(x) { return x; }\nprint(f(2));\nprint(x);\n",
+     ["2", "1"]),
+]
+
 for path, stdin_lines, expected_out in problem_runs:
     with open(path, 'r', encoding='utf-8') as f:
         code = f.read()
@@ -2166,7 +2198,7 @@ try:
 except RuntimeEvalError as e:
     print(f"  PASS (RuntimeError): dynamic division by zero -> {e}")
 
-print("\n=== RUNNING HASKELL BUILD + PROBLEMS 1..6 ON THE REAL BINARY ===")
+print("\n=== RUNNING HASKELL BUILD + PROBLEMS 1..6 + SCOPE CASES ON THE REAL BINARY ===")
 ghc = shutil.which("ghc")
 if ghc is None:
     print("  SKIP (Haskell): ghc not found in PATH")
@@ -2192,6 +2224,17 @@ else:
             out = run.stdout.split(marker, 1)[1].splitlines()
             assert out == expected_out, f"{path} Haskell output mismatch!\n  Expected: {expected_out}\n  Got:      {out}"
             print(f"  PASS (Haskell E2E): {path} -> {len(out)} lines verified")
+        scope_src = os.path.join(build_dir, "scope_case.pe")
+        for name, code, expected_out in haskell_scope_runs:
+            with open(scope_src, "w", encoding="utf-8") as f:
+                f.write(code)
+            run = subprocess.run([exe, scope_src], capture_output=True, text=True, timeout=60)
+            if marker in run.stdout:
+                out = run.stdout.split(marker, 1)[1].splitlines()
+            else:
+                out = run.stdout.splitlines()
+            assert out == expected_out, f"{name} Haskell output mismatch!\n  Expected: {expected_out}\n  Got:      {out}"
+            print(f"  PASS (Haskell Scope): {name}")
 
 print("\nALL POSITIVE, NEGATIVE SYNTAX, NEGATIVE SEMANTIC, AND E2E EVALUATOR TESTS PASSED!")
 
