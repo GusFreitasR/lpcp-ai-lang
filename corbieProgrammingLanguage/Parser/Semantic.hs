@@ -640,6 +640,21 @@ isZeroExpr (VarExpr (SimpleVar nameTok)) = do
     Nothing       -> return False
 isZeroExpr _ = return False
 
+evalMatAdd :: CorbieType -> CorbieType -> Parser CorbieType
+evalMatAdd (TList ShapeIrregular) _ =
+  semanticError "operator '+' cannot be applied to irregular matrix"
+evalMatAdd _ (TList ShapeIrregular) =
+  semanticError "operator '+' cannot be applied to irregular matrix"
+evalMatAdd (TList (ShapeNonNumeric _)) _ =
+  semanticError "matrix elements must be numeric for '+'"
+evalMatAdd _ (TList (ShapeNonNumeric _)) =
+  semanticError "matrix elements must be numeric for '+'"
+evalMatAdd (TList (ShapeKnown s1)) (TList (ShapeKnown s2))
+  | s1 == s2  = return (TList (ShapeKnown s1))
+  | otherwise = semanticError ("matrix dimension mismatch in '+': " ++ show s1 ++ " vs " ++ show s2)
+evalMatAdd (TList _) (TList _) = return (TList ShapeUnknown)
+evalMatAdd _ _ = return (TList ShapeUnknown)
+
 evalBinaryType :: BinOp -> CorbieType -> CorbieType -> Parser CorbieType
 evalBinaryType OpOr lt rt  = checkLogical "or" lt rt
 evalBinaryType OpAnd lt rt = checkLogical "and" lt rt
@@ -660,7 +675,7 @@ evalBinaryType OpAdd lt rt
       if isListType lt || isListType rt then return (TList ShapeUnknown) else return TDynamic
   | isNumeric lt && isNumeric rt     = return (promoteNumericType lt rt)
   | lt == TString && rt == TString   = return TString
-  | isListType lt && isListType rt   = return (TList ShapeUnknown)
+  | isListType lt && isListType rt   = evalMatAdd lt rt
   | otherwise = semanticError ("incompatible types for '+': " ++ show lt ++ " and " ++ show rt)
 evalBinaryType OpCat lt rt
   | lt == TDynamic || rt == TDynamic = return TDynamic

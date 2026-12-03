@@ -1,0 +1,194 @@
+# ==============================================================================
+# SUITE DE TESTES COMPLETA - LINGUAGEM CORBIE (REFATORADA)
+# ==============================================================================
+
+# 1. Constantes globais (literais, unarios e referencia a outra constante)
+const TAXA_BASE = 0.1;
+const TAXA_COPIA = TAXA_BASE;
+const BIAS_NEGATIVO = -1.5;
+const FATOR_POSITIVO = +2;
+const LIMITE_CONVERGENCIA = 0.05;
+const ATIVO = true;
+const NOME_PIPELINE = "Corbie-ML";
+
+# 2. Declaracoes de tipos definidos pelo usuario (enum e model)
+enum StatusTreino {
+    INICIALIZADO,
+    TREINANDO,
+    CONVERGIDO
+}
+
+model ConfiguracaoRede {
+    camadas = 2;
+    taxa = 0.01;
+    ativacao = "linear";
+}
+
+# 3. Funcao auxiliar para testar ordem estrita de avaliacao (esquerda -> direita)
+def passo_avaliacao(rotulo, valor) {
+    print("  [Avaliando " cat rotulo cat "] -> " cat to_string(valor));
+    return valor;
+}
+
+# 4. Passagem por valor (In mode - tipos primitivos imutaveis)
+def tentar_alterar_primitivos(n, f, b, s) {
+    n += 99;
+    f *= 10.0;
+    b = not b;
+    s = s cat " MODIFICADO";
+    return n;
+}
+
+# 5. Passagem por referencia (Inout mode - estruturas mutaveis)
+#    Tambem testa procedimento (retorno vazio 'return;')
+def ajustar_pesos_inplace(pesos, registro, fator) {
+    if (len(pesos) == 0) {
+        return;
+    }
+    for (i = 0; i < len(pesos); i += 1) {
+        pesos[i] *= fator;
+    }
+    registro["atualizado"] = true;
+    registro["fator"] = fator;
+    return;
+}
+
+# 6. Escopo estatico e funcoes aninhadas (sem passar funcoes como argumento)
+def testar_escopo_estatico(entrada) {
+    const deslocamento = 10;
+
+    def somar_deslocamento(v) {
+        return v + deslocamento;
+    }
+
+    return somar_deslocamento(entrada);
+}
+
+# 7. Polimorfismo de subtipo estrutural (equivalencia estrutural via dicts)
+def executar_camada(camada, x) {
+    if (camada["tipo"] == "escala") {
+        return x * camada["fator"];
+    } else if (camada["tipo"] == "bias") {
+        return x + camada["valor"];
+    } else {
+        return x;
+    }
+}
+
+def executar_pipeline(camadas, valor_inicial) {
+    atual = valor_inicial;
+    for (c in camadas) {
+        atual = executar_camada(c, atual);
+    }
+    return atual;
+}
+
+# 8. Funcao principal com todos os construtos de controle, colecoes e built-ins
+def main() {
+    const VERSAO = 1;
+
+    print("=== " cat NOME_PIPELINE cat " v" cat to_string(VERSAO) cat " ===");
+
+    # 8.1 Operadores aritmeticos, precedencia, '^', '**', unarios e coercao
+    expr_mista = (FATOR_POSITIVO ^ 3) + (2 ** 3) - BIAS_NEGATIVO + TAXA_COPIA;
+    print("Expressao mista (int -> float): " cat to_string(expr_mista));
+
+    # 8.2 Conversoes explicitas (built-ins to_int, to_float, to_string, to_bool)
+    conv_int = to_int("42");
+    conv_flt = to_float(conv_int) / 4;
+    conv_bool_v = to_bool([1]);
+    conv_bool_f = to_bool([]);
+    print("Conversoes: " cat to_string(conv_int) cat ", " cat to_string(conv_flt) cat ", " cat to_string(conv_bool_v) cat ", " cat to_string(conv_bool_f));
+
+    # 8.3 Ordem de avaliacao estrita da esquerda para a direita
+    print("Testando ordem esquerda -> direita:");
+    soma_ord = passo_avaliacao("esq", 10) + passo_avaliacao("meio", 20) + passo_avaliacao("dir", 30);
+    print("Soma ordenada: " cat to_string(soma_ord));
+
+    # 8.4 Passagem por valor vs Passagem por referencia
+    p_int = 5;
+    p_flt = 2.5;
+    p_bool = ATIVO;
+    p_str = "original";
+    tentar_alterar_primitivos(p_int, p_flt, p_bool, p_str);
+    print("Apos pass-by-value (inalterados): " cat to_string([p_int, p_flt, p_bool, p_str]));
+
+    pesos = [1.0, 2.0, 3.0];
+    meta = {"atualizado": false, "fator": 1.0};
+    ajustar_pesos_inplace(pesos, meta, 2.0);
+    print("Apos pass-by-reference (alterados): " cat to_string(pesos) cat " | " cat to_string(meta));
+
+    # 8.5 Matrizes, tensores, built-ins (zeros, ones, reshape, dot, split, len) e '@'
+    base_zeros = zeros(2, 2);
+    base_ones = ones(2, 2);
+    base_zeros[0, 0] = 2.0;
+    base_zeros[0, 1] = 1.0;
+    base_zeros[1, 0] = 0.0;
+    base_zeros[1, 1] = 3.0;
+
+    produto_mat = base_zeros @ base_ones;
+    print("Produto matricial (@): " cat to_string(produto_mat));
+
+    vetor_bruto = [to_float(t) for t in split("1.0 2.0 3.0 4.0", " ")];
+    matriz_2x2 = reshape(vetor_bruto, [2, 2]);
+    prod_escalar = dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
+    print("Reshape 2x2: " cat to_string(matriz_2x2));
+    print("Produto escalar (dot): " cat to_string(prod_escalar));
+
+    # 8.6 Fatiamento (slicing), concatenacao 'cat' e operador relacional 'in'
+    fatia1 = vetor_bruto[1:3];
+    fatia2 = vetor_bruto[:2];
+    fatia3 = vetor_bruto[2:];
+    copia_total = vetor_bruto[:];
+    uniao = fatia2 cat fatia3;
+    print("Slices e cat: " cat to_string(fatia1) cat " | igual ao original? " cat to_string(uniao == copia_total));
+    print("2.0 in vetor_bruto? " cat to_string(2.0 in vetor_bruto));
+
+    # 8.7 Compreensao de listas (com e sem filtro 'if')
+    quadrados = [v ^ 2 for v in vetor_bruto];
+    filtrados = [v * 10 for v in vetor_bruto if v >= 2.0 and v != 3.0];
+    print("List comp: " cat to_string(quadrados) cat " | Filtrados: " cat to_string(filtrados));
+
+    # 8.8 Laco while + curto-circuito como clausula de guarda
+    idx = 0;
+    soma_guarda = 0.0;
+    while (idx < len(vetor_bruto) and vetor_bruto[idx] < 4.0) {
+        soma_guarda += vetor_bruto[idx];
+        idx += 1;
+    }
+    print("Soma com while + curto-circuito: " cat to_string(soma_guarda));
+
+    # 8.9 Operador 'or' com curto-circuito e comparacoes relacionais
+    if (len(vetor_bruto) == 0 or vetor_bruto[0] <= 1.0) {
+        print("Clausula 'or' avaliada com sucesso.");
+    }
+
+    # 8.10 Escopo estatico e funcao aninhada
+    res_escopo = testar_escopo_estatico(5);
+    print("Resultado escopo estatico (esperado 15): " cat to_string(res_escopo));
+
+    # 8.11 Polimorfismo de subtipo estrutural e igualdade estrutural de dicts
+    camadas = [
+        {"tipo": "escala", "fator": 2.0},
+        {"tipo": "bias", "valor": 3.5},
+        {"tipo": "identidade"}
+    ];
+    saida_rede = executar_pipeline(camadas, 4.0);
+    print("Saida do pipeline polimorfico: " cat to_string(saida_rede));
+
+    d1 = {"a": 1, "b": 2};
+    d2 = {"a": 1, "b": 2};
+    print("Igualdade estrutural de dicts (d1 == d2): " cat to_string(d1 == d2));
+
+    # 8.12 Atribuicoes compostas (-=, *=, /=, +=)
+    valor_comp = 20.0;
+    valor_comp -= 4.0;
+    valor_comp *= 2.0;
+    valor_comp /= 8.0;
+    valor_comp += LIMITE_CONVERGENCIA;
+    print("Atribuicoes compostas final: " cat to_string(valor_comp));
+
+    print("=== FIM DA SUITE DE TESTES ===");
+}
+
+main();

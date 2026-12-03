@@ -4,6 +4,7 @@ module Parser.Evaluator
   , renderEvaluatorValue
   ) where
 
+import Control.Monad (zipWithM)
 import Data.Fixed (mod')
 import Data.IORef
 import Data.List (intercalate, isInfixOf, isPrefixOf)
@@ -524,7 +525,11 @@ evalBinVal OpAdd (RtString a) (RtString b) = return (RtString (a ++ b))
 evalBinVal OpAdd (RtList r1) (RtList r2)   = do
   xs <- liftIO (readIORef r1)
   ys <- liftIO (readIORef r2)
-  RtList <$> liftIO (newIORef (xs ++ ys))
+  if length xs /= length ys
+    then evalError ("matrix/list dimension mismatch in '+': " ++ show (length xs) ++ " vs " ++ show (length ys))
+    else do
+      summed <- zipWithM (evalBinVal OpAdd) xs ys
+      RtList <$> liftIO (newIORef summed)
 evalBinVal OpAdd a b
   | isRtNum a && isRtNum b = do
       fa <- coerceToFloat a

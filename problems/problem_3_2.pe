@@ -5,21 +5,9 @@ def ler_matriz() {
     matriz = [];
     for (i = 0; i < linhas; i += 1) {
         linha = [to_float(x) for x in split(input(), " ")];
-        matriz += [linha];
+        matriz = matriz cat [linha];
     }
     return matriz;
-}
-
-def somar_matrizes(A, B) {
-    linhas = len(A);
-    colunas = len(A[0]);
-    soma = zeros(linhas, colunas);
-    for (i = 0; i < linhas; i += 1) {
-        for (j = 0; j < colunas; j += 1) {
-            soma[i, j] = A[i, j] + B[i, j];
-        }
-    }
-    return soma;
 }
 
 A = ler_matriz();
@@ -28,7 +16,7 @@ B = ler_matriz();
 mesma_dimensao = len(A) > 0 and len(A) == len(B) and len(A[0]) > 0 and len(A[0]) == len(B[0]);
 if (mesma_dimensao) {
     print("Soma:");
-    print(somar_matrizes(A, B));
+    print(A + B);
 } else {
     print("Impossivel somar: as matrizes tem dimensoes diferentes.");
 }
