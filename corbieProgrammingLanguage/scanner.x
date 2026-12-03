@@ -67,8 +67,8 @@ tokens :-
   "<"                          { \p _ -> Token p Less }
   ">"                          { \p _ -> Token p Greater }
 
-  $digit+ \. $digit+           { \p s -> Token p (FloatLiteral (read s)) }
-  $digit+                      { \p s -> Token p (IntLiteral (read s)) }
+  $digit+ \. $digit+           { parseFloatToken }
+  $digit+                      { parseIntToken }
   \" $stringchar* \"           { \p s -> Token p (StringLiteral (drop 1 (init s))) }
   @identifier                  { \p s -> Token p (Identifier s) }
   .                            { \p s -> Token p (LexicalError s) }
@@ -135,4 +135,19 @@ getTokens :: FilePath -> IO [Token]
 getTokens fn = do
   s <- readFile fn
   return (alexScanTokens s)
+
+parseIntToken :: AlexPosn -> String -> Token
+parseIntToken p s =
+  let n    = read s :: Integer
+      maxI = toInteger (maxBound :: Int)
+  in if n > maxI
+       then Token p (LexicalError ("numeric limit exceeded: integer literal " ++ s ++ " exceeds 64-bit signed int range (max " ++ show (maxBound :: Int) ++ ")"))
+       else Token p (IntLiteral (fromInteger n))
+
+parseFloatToken :: AlexPosn -> String -> Token
+parseFloatToken p s =
+  let d = read s :: Double
+  in if isInfinite d || isNaN d
+       then Token p (LexicalError ("numeric limit exceeded: float literal " ++ s ++ " exceeds 64-bit floating-point range"))
+       else Token p (FloatLiteral d)
 }

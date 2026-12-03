@@ -46,6 +46,13 @@ findLexicalError [] = Nothing
 findLexicalError (Token pos (LexicalError bad) : _) = Just (pos, bad)
 findLexicalError (_ : rest) = findLexicalError rest
 
+formatLexicalError :: Int -> Int -> String -> String
+formatLexicalError line col msg =
+  let detail = case msg of
+        [_] -> "unexpected character " ++ show msg
+        _   -> msg
+  in "Lexical error at line " ++ show line ++ ", column " ++ show col ++ ": " ++ detail
+
 formatParseError :: ParseError -> String
 formatParseError err =
   let pos  = errorPos err
@@ -73,8 +80,7 @@ runFile filename = do
   tokens <- getTokens filename
   case findLexicalError tokens of
     Just (AlexPn _ line col, bad) ->
-      putStrLn ("Lexical error at line " ++ show line ++ ", column " ++ show col
-        ++ ": unexpected character " ++ show bad)
+      putStrLn (formatLexicalError line col bad)
     Nothing -> do
       result <- parser filename tokens
       case result of

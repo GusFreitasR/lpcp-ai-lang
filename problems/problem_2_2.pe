@@ -1,0 +1,24 @@
+# Conta quantos numeros lidos pertencem a cada intervalo fechado [min, max]
+numeros = [];
+lendo = true;
+while (lendo) {
+    n = to_float(input());
+    if (n < 0) {
+        lendo = false;
+    } else {
+        numeros += [n];
+    }
+}
+
+faixas = [
+    {"min": 0,  "max": 25},
+    {"min": 26, "max": 50},
+    {"min": 51, "max": 75},
+    {"min": 76, "max": 100}
+];
+
+for (faixa in faixas) {
+    no_intervalo = [v for v in numeros if v >= faixa["min"] and v <= faixa["max"]];
+    rotulo = to_string([faixa["min"], faixa["max"]]);
+    print(rotulo cat ": " cat to_string(len(no_intervalo)));
+}

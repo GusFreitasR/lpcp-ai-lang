@@ -1,0 +1,19 @@
+# Calcula o MDC de dois inteiros devolvendo o resultado por referencia via lista (zeros)
+def mdc(n, m, resultado) {
+    if (m == 0) {
+        if (n < 0) {
+            resultado[0] = -n;
+        } else {
+            resultado[0] = n;
+        }
+    } else {
+        mdc(m, n % m, resultado);
+    }
+}
+
+n = to_int(input());
+m = to_int(input());
+resultado = zeros(1);
+
+mdc(n, m, resultado);
+print("MDC = " cat to_string(resultado[0]));

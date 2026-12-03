@@ -1,0 +1,80 @@
+# Aritmetica de numeros racionais com dicionarios, divisao inteira nativa e igualdade estrutural '=='
+def euclides(a, b) {
+    if (b == 0) {
+        return a;
+    }
+    return euclides(b, a % b);
+}
+
+def criar_racional(num, den) {
+    if (den == 0) {
+        print("Erro: denominador igual a zero");
+        return;
+    }
+    if (den < 0) {
+        num = -num;
+        den = -den;
+    }
+    mdc_val = euclides(num, den);
+    return {"numerador": num / mdc_val, "denominador": den / mdc_val};
+}
+
+def iguais(p, q) {
+    return p == q;
+}
+
+def somar(p, q) {
+    num = p["numerador"] * q["denominador"] + q["numerador"] * p["denominador"];
+    den = p["denominador"] * q["denominador"];
+    return criar_racional(num, den);
+}
+
+def negar(p) {
+    return criar_racional(-p["numerador"], p["denominador"]);
+}
+
+def subtrair(p, q) {
+    return somar(p, negar(q));
+}
+
+def multiplicar(p, q) {
+    return criar_racional(p["numerador"] * q["numerador"], p["denominador"] * q["denominador"]);
+}
+
+def inverter(p) {
+    if (p["numerador"] == 0) {
+        print("Erro: inverso de zero");
+        return;
+    }
+    return criar_racional(p["denominador"], p["numerador"]);
+}
+
+def dividir(p, q) {
+    if (q["numerador"] == 0) {
+        print("Erro: divisao por zero");
+        return;
+    }
+    return multiplicar(p, inverter(q));
+}
+
+p = criar_racional(1, 2);
+q = criar_racional(3, 4);
+r = criar_racional(2, 4);
+
+resultados = {
+    "p = 1/2": p,
+    "q = 3/4": q,
+    "r = 2/4": r,
+    "p == q?": iguais(p, q),
+    "p == r?": iguais(p, r),
+    "p + q": somar(p, q),
+    "-p": negar(p),
+    "p - q": subtrair(p, q),
+    "p * q": multiplicar(p, q),
+    "inverso de q": inverter(q),
+    "p / q": dividir(p, q)
+};
+
+for (rotulo in resultados) {
+    print(rotulo cat ": " cat to_string(resultados[rotulo]));
+}

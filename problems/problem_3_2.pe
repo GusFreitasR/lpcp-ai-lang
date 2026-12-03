@@ -1,0 +1,30 @@
+# Leitura, soma e multiplicacao matricial usando zeros, indexacao [i, j] e operador nativo '@'
+def ler_matriz() {
+    dim = split(input(), " ");
+    linhas = to_int(dim[0]);
+    matriz = [];
+    for (i = 0; i < linhas; i += 1) {
+        linha = [to_float(x) for x in split(input(), " ")];
+        matriz = matriz cat [linha];
+    }
+    return matriz;
+}
+
+A = ler_matriz();
+B = ler_matriz();
+
+mesma_dimensao = len(A) > 0 and len(A) == len(B) and len(A[0]) > 0 and len(A[0]) == len(B[0]);
+if (mesma_dimensao) {
+    print("Soma:");
+    print(A + B);
+} else {
+    print("Impossivel somar: as matrizes tem dimensoes diferentes.");
+}
+
+pode_multiplicar = len(A) > 0 and len(B) > 0 and len(A[0]) == len(B) and len(B[0]) > 0;
+if (pode_multiplicar) {
+    print("Produto:");
+    print(A @ B);
+} else {
+    print("Impossivel multiplicar: colunas de A diferente de linhas de B.");
+}
