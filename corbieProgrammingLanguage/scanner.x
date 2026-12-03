@@ -55,6 +55,7 @@ tokens :-
   "*="                         { \p _ -> Token p MultAssign }
   "/="                         { \p _ -> Token p DivAssign }
   "**"                         { \p _ -> Token p Power }
+  "++"                         { \p _ -> Token p MatrixAdd }
 
   "="                          { \p _ -> Token p Assign }
   "+"                          { \p _ -> Token p Plus }
@@ -111,6 +112,7 @@ data TokenClass =
   MultAssign |
   DivAssign |
   Power |
+  MatrixAdd |
   Plus |
   Minus |
   Multiply |

@@ -1,4 +1,4 @@
-# Leitura, soma e multiplicacao matricial usando zeros, indexacao [i, j] e operador nativo '@'
+# Leitura, soma e multiplicacao matricial usando operadores nativos '++' e '@'
 def ler_matriz() {
     dim = split(input(), " ");
     linhas = to_int(dim[0]);
@@ -16,7 +16,7 @@ B = ler_matriz();
 mesma_dimensao = len(A) > 0 and len(A) == len(B) and len(A[0]) > 0 and len(A[0]) == len(B[0]);
 if (mesma_dimensao) {
     print("Soma:");
-    print(A + B);
+    print(A ++ B);
 } else {
     print("Impossivel somar: as matrizes tem dimensoes diferentes.");
 }

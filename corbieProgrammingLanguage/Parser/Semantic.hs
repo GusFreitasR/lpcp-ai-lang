@@ -521,6 +521,12 @@ evalExpr (BinaryExpr OpMatMul left right) = do
   lt <- evalExpr left
   rt <- evalExpr right
   evalMatMul "@" lt rt
+evalExpr (BinaryExpr OpMatAdd left right) = do
+  checkNumericMatrixExpr left
+  checkNumericMatrixExpr right
+  lt <- evalExpr left
+  rt <- evalExpr right
+  evalMatAdd lt rt
 evalExpr (BinaryExpr OpPow left right) = do
   lt <- evalExpr left
   rt <- evalExpr right
@@ -642,18 +648,22 @@ isZeroExpr _ = return False
 
 evalMatAdd :: CorbieType -> CorbieType -> Parser CorbieType
 evalMatAdd (TList ShapeIrregular) _ =
-  semanticError "operator '+' cannot be applied to irregular matrix"
+  semanticError "operator '++' cannot be applied to irregular matrix"
 evalMatAdd _ (TList ShapeIrregular) =
-  semanticError "operator '+' cannot be applied to irregular matrix"
+  semanticError "operator '++' cannot be applied to irregular matrix"
 evalMatAdd (TList (ShapeNonNumeric _)) _ =
-  semanticError "matrix elements must be numeric for '+'"
+  semanticError "matrix elements must be numeric for '++'"
 evalMatAdd _ (TList (ShapeNonNumeric _)) =
-  semanticError "matrix elements must be numeric for '+'"
+  semanticError "matrix elements must be numeric for '++'"
 evalMatAdd (TList (ShapeKnown s1)) (TList (ShapeKnown s2))
   | s1 == s2  = return (TList (ShapeKnown s1))
-  | otherwise = semanticError ("matrix dimension mismatch in '+': " ++ show s1 ++ " vs " ++ show s2)
+  | otherwise = semanticError ("matrix dimension mismatch in '++': " ++ show s1 ++ " vs " ++ show s2)
 evalMatAdd (TList _) (TList _) = return (TList ShapeUnknown)
-evalMatAdd _ _ = return (TList ShapeUnknown)
+evalMatAdd (TList _) TDynamic  = return (TList ShapeUnknown)
+evalMatAdd TDynamic (TList _)  = return (TList ShapeUnknown)
+evalMatAdd TDynamic TDynamic   = return (TList ShapeUnknown)
+evalMatAdd lt rt =
+  semanticError ("operator '++' requires matrix/list operands, got " ++ show lt ++ " and " ++ show rt)
 
 evalBinaryType :: BinOp -> CorbieType -> CorbieType -> Parser CorbieType
 evalBinaryType OpOr lt rt  = checkLogical "or" lt rt
@@ -675,8 +685,9 @@ evalBinaryType OpAdd lt rt
       if isListType lt || isListType rt then return (TList ShapeUnknown) else return TDynamic
   | isNumeric lt && isNumeric rt     = return (promoteNumericType lt rt)
   | lt == TString && rt == TString   = return TString
-  | isListType lt && isListType rt   = evalMatAdd lt rt
+  | isListType lt && isListType rt   = return (TList ShapeUnknown)
   | otherwise = semanticError ("incompatible types for '+': " ++ show lt ++ " and " ++ show rt)
+evalBinaryType OpMatAdd lt rt = evalMatAdd lt rt
 evalBinaryType OpCat lt rt
   | lt == TDynamic || rt == TDynamic = return TDynamic
   | lt == TString && rt == TString   = return TString

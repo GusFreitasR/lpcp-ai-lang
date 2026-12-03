@@ -95,7 +95,7 @@ data Expr
 data BinOp
   = OpOr | OpAnd
   | OpEqual | OpNotEqual | OpLess | OpLessEqual | OpGreater | OpGreaterEqual | OpIn
-  | OpAdd | OpSub | OpCat
+  | OpAdd | OpSub | OpCat | OpMatAdd
   | OpMul | OpDiv | OpMod | OpMatMul
   | OpPow
   deriving (Eq, Show)
