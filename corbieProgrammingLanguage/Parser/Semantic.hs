@@ -401,6 +401,10 @@ checkReturnStmt retTok mExpr = do
               Just prevT -> unifyReturnTypes prevT retT
             modifyState (\s -> s { funcReturn = Just (Just unified) })
 
+varHasRangeSlice :: Var -> Bool
+varHasRangeSlice (SimpleVar _)           = False
+varHasRangeSlice (IndexVar inner slices) = any isRangeSlice slices || varHasRangeSlice inner
+
 checkAssign :: Token -> Var -> AssignOp -> Expr -> Parser ()
 checkAssign baseTok var op rhsExpr = do
   if op == OpDivAssign
@@ -425,15 +429,18 @@ checkAssign baseTok var op rhsExpr = do
   st <- getState
   case var of
     IndexVar _ _ -> do
-      (key, _) <- checkVarChain var
-      let baseT = lookupTypeOrDyn key st
-      if isConstKey key st
-        then semanticErrorAt baseTok ("cannot mutate constant '" ++ baseName ++ "'")
-        else if baseT == TString
-          then semanticErrorAt baseTok ("strings are immutable and cannot be assigned by index ('" ++ baseName ++ "')")
-          else case op of
-            OpAssign -> return ()
-            _        -> checkCompoundCompat op TDynamic rhsType
+      if varHasRangeSlice var
+        then semanticErrorAt baseTok "slice assignment with ':' is not supported"
+        else do
+          (key, _) <- checkVarChain var
+          let baseT = lookupTypeOrDyn key st
+          if isConstKey key st
+            then semanticErrorAt baseTok ("cannot mutate constant '" ++ baseName ++ "'")
+            else if baseT == TString
+              then semanticErrorAt baseTok ("strings are immutable and cannot be assigned by index ('" ++ baseName ++ "')")
+              else case op of
+                OpAssign -> return ()
+                _        -> checkCompoundCompat op TDynamic rhsType
     SimpleVar _ ->
       case symtable_lookup_scoped baseName st of
         Just (key, (_, existingValTok, isConst)) ->

@@ -533,7 +533,12 @@ evalBinVal OpAdd a b
       RtFloat <$> checkFloatFinite "'+'" (fa + fb)
   | otherwise = evalError ("operator '+' is not supported for " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
-evalBinVal OpMatAdd (RtList r1) (RtList r2) = evalMatAddVal (RtList r1) (RtList r2)
+evalBinVal OpMatAdd (RtList r1) (RtList r2) = do
+  s1 <- validateMatAddShape (RtList r1)
+  s2 <- validateMatAddShape (RtList r2)
+  if s1 /= s2
+    then evalError ("matrix dimension mismatch in '++': " ++ show s1 ++ " vs " ++ show s2)
+    else evalMatAddVal (RtList r1) (RtList r2)
 evalBinVal OpMatAdd a b =
   evalError ("operator '++' requires list/matrix operands, got " ++ rtTypeName a ++ " and " ++ rtTypeName b)
 
@@ -630,6 +635,29 @@ evalBinVal OpMatMul a b = evalMatMulVal "@" a b
 
 evalBinVal op a b =
   evalError ("operator " ++ show op ++ " is not supported for " ++ rtTypeName a ++ " and " ++ rtTypeName b)
+
+validateMatAddShape :: RtVal -> Eval [Int]
+validateMatAddShape (RtList ref) = do
+  xs <- liftIO (readIORef ref)
+  case xs of
+    [] -> return [0]
+    _  ->
+      if all isRtList xs
+        then do
+          subShapes <- mapM validateMatAddShape xs
+          case subShapes of
+            (firstS : restS) | all (== firstS) restS -> return (length xs : firstS)
+            _ -> evalError "operator '++' cannot be applied to irregular matrix"
+        else if any isRtList xs
+          then evalError "operator '++' cannot be applied to irregular matrix"
+          else if all isRtNum xs
+            then return [length xs]
+            else evalError "matrix elements must be numeric for '++'"
+  where
+    isRtList (RtList _) = True
+    isRtList _          = False
+validateMatAddShape v =
+  evalError ("operator '++' requires list/matrix operands, got " ++ rtTypeName v)
 
 evalMatAddVal :: RtVal -> RtVal -> Eval RtVal
 evalMatAddVal (RtList r1) (RtList r2) = do

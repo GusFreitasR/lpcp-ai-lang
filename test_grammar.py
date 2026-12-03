@@ -606,6 +606,12 @@ class Parser:
         self.check_assign(base_tok, v, op, e)
         return ('Assign', v, op, e)
 
+    def var_has_range_slice(self, v):
+        if v[0] == 'SimpleVar':
+            return False
+        _, inner, slices = v
+        return any(s[0] == 'SliceFromTo' for s in slices) or self.var_has_range_slice(inner)
+
     def check_assign(self, base_tok, v, op, rhs):
         if op == 'DivAssign' and self.is_zero_expr(rhs):
             raise SemanticError("division/modulo by zero")
@@ -626,6 +632,8 @@ class Parser:
         else:
             val_tok = Token(base_tok.pos, op)
         if v[0] == 'IndexVar':
+            if self.var_has_range_slice(v):
+                raise SemanticError("slice assignment with ':' is not supported")
             key, _ = self.check_var_chain(v)
             base_t = self.var_types.get(key, 'TDynamic')
             if self.is_const_key(key):
@@ -1633,9 +1641,27 @@ class Evaluator:
             return self.eval_mat_add(a, b)
         raise RuntimeEvalError(f"Unsupported binop: {op}")
 
-    def eval_mat_add(self, a, b):
-        if not isinstance(a, list) or not isinstance(b, list):
+    def _validate_mat_add_shape(self, v):
+        if not isinstance(v, list):
             raise RuntimeEvalError("operator '++' requires list/matrix operands")
+        if not v:
+            return [0]
+        if all(isinstance(el, list) for el in v):
+            sub_shapes = [self._validate_mat_add_shape(el) for el in v]
+            if not all(s == sub_shapes[0] for s in sub_shapes[1:]):
+                raise RuntimeEvalError("operator '++' cannot be applied to irregular matrix")
+            return [len(v)] + sub_shapes[0]
+        if any(isinstance(el, list) for el in v):
+            raise RuntimeEvalError("operator '++' cannot be applied to irregular matrix")
+        if not all(self.is_num(el) for el in v):
+            raise RuntimeEvalError("matrix elements must be numeric for '++'")
+        return [len(v)]
+
+    def eval_mat_add(self, a, b):
+        s1 = self._validate_mat_add_shape(a)
+        s2 = self._validate_mat_add_shape(b)
+        if s1 != s2:
+            raise RuntimeEvalError(f"matrix dimension mismatch in '++': {s1} vs {s2}")
         return self._eval_mat_add_elem(a, b)
 
     def _eval_mat_add_elem(self, a, b):
@@ -2183,6 +2209,8 @@ negative_semantic_cases = [
     ("Indexing non-indexable scalar", "x = 10; y = x[0];"),
     ("Too many indices for 2D matrix", "m = [[1, 2], [3, 4]]; x = m[0, 1, 2];"),
     ("String immutability on indexed assignment", 's = "abc"; s[0] = "x";'),
+    ("Slice assignment rejected statically", "a = [1, 2, 3]; a[0:2] = [9];"),
+    ("Nested slice assignment rejected statically", "m = [[1, 2], [3, 4]]; m[0:1][0] = [9];"),
     ("Invalid dict key type (int)", 'd = {"a": 1}; x = d[0];'),
     ("Invalid 'in' left operand on string", 'x = 1 in "abc";'),
     ("Invalid built-in argument type: len(42)", "x = len(42);"),
@@ -2276,6 +2304,12 @@ haskell_scope_runs = [
     ("E: matrix addition '++' and list concat '+'",
      "a = [[1, 2], [3, 4]];\nb = [[5, 6.5], [7, 8]];\nprint(a ++ b);\nprint([1, 2] + [3, 4]);\n",
      ["[[6, 8.5], [10, 12]]", "[1, 2, 3, 4]"]),
+    ("E: dynamic irregular matrix rejected in '++'",
+     "def f(a, b) { return a ++ b; }\nprint(f([[1, 2], [3]], [[1, 2], [3]]));\n",
+     ["Runtime error: operator '++' cannot be applied to irregular matrix"]),
+    ("E: slice assignment rejected statically",
+     "a = [1, 2, 3];\na[0:2] = [9];\n",
+     ["Semantic error at line 2, column 1: slice assignment with ':' is not supported"]),
 ]
 
 for path, stdin_lines, expected_out in problem_runs:
