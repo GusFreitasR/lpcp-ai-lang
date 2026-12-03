@@ -31,6 +31,7 @@ expr = chainl1 term (choice
   [ plusToken >> return (BinaryExpr OpAdd)
   , minusToken >> return (BinaryExpr OpSub)
   , catToken >> return (BinaryExpr OpCat)
+  , matrixAddToken >> return (BinaryExpr OpMatAdd)
   ])
 
 term :: Parser Expr

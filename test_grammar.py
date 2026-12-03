@@ -67,6 +67,9 @@ def scan(source):
             elif two == '**':
                 tokens.append(Token(pos, 'Power'))
                 i += 2; col += 2; continue
+            elif two == '++':
+                tokens.append(Token(pos, 'MatrixAdd'))
+                i += 2; col += 2; continue
 
             # Single char operators & punctuation
             if c == '{': tokens.append(Token(pos, 'OpenBrace')); i += 1; col += 1; continue
@@ -603,6 +606,12 @@ class Parser:
         self.check_assign(base_tok, v, op, e)
         return ('Assign', v, op, e)
 
+    def var_has_range_slice(self, v):
+        if v[0] == 'SimpleVar':
+            return False
+        _, inner, slices = v
+        return any(s[0] == 'SliceFromTo' for s in slices) or self.var_has_range_slice(inner)
+
     def check_assign(self, base_tok, v, op, rhs):
         if op == 'DivAssign' and self.is_zero_expr(rhs):
             raise SemanticError("division/modulo by zero")
@@ -623,6 +632,8 @@ class Parser:
         else:
             val_tok = Token(base_tok.pos, op)
         if v[0] == 'IndexVar':
+            if self.var_has_range_slice(v):
+                raise SemanticError("slice assignment with ':' is not supported")
             key, _ = self.check_var_chain(v)
             base_t = self.var_types.get(key, 'TDynamic')
             if self.is_const_key(key):
@@ -854,6 +865,22 @@ class Parser:
                     if not (self.is_numeric(t) or self.is_list(t)):
                         raise SemanticError(f"matrix elements must be numeric, got {t}")
 
+    def eval_mat_add(self, lt, rt):
+        if lt == ('TList', 'ShapeIrregular') or rt == ('TList', 'ShapeIrregular'):
+            raise SemanticError("operator '++' cannot be applied to irregular matrix")
+        if (isinstance(lt, tuple) and isinstance(lt[1], tuple) and lt[1][0] == 'ShapeNonNumeric') or \
+           (isinstance(rt, tuple) and isinstance(rt[1], tuple) and rt[1][0] == 'ShapeNonNumeric'):
+            raise SemanticError("matrix elements must be numeric for '++'")
+        if not ((self.is_list(lt) or lt == 'TDynamic') and (self.is_list(rt) or rt == 'TDynamic')):
+            raise SemanticError(f"operator '++' requires matrix/list operands, got {lt} and {rt}")
+        if isinstance(lt, tuple) and isinstance(lt[1], tuple) and lt[1][0] == 'ShapeKnown' and \
+           isinstance(rt, tuple) and isinstance(rt[1], tuple) and rt[1][0] == 'ShapeKnown':
+            s1, s2 = lt[1][1], rt[1][1]
+            if s1 != s2:
+                raise SemanticError(f"matrix dimension mismatch in '++': {s1} vs {s2}")
+            return ('TList', ('ShapeKnown', s1))
+        return ('TList', 'ShapeUnknown')
+
     def eval_matmul(self, op_name, lt, rt):
         if lt == ('TList', 'ShapeIrregular') or rt == ('TList', 'ShapeIrregular'):
             raise SemanticError(f"operator '{op_name}' cannot be applied to irregular matrix")
@@ -956,6 +983,10 @@ class Parser:
                 self.check_numeric_matrix_expr(left)
                 self.check_numeric_matrix_expr(right)
                 return self.eval_matmul("@", self.eval_expr(left), self.eval_expr(right))
+            if op == 'OpMatAdd':
+                self.check_numeric_matrix_expr(left)
+                self.check_numeric_matrix_expr(right)
+                return self.eval_mat_add(self.eval_expr(left), self.eval_expr(right))
             if op == 'OpPow':
                 lt = self.eval_expr(left)
                 rt = self.eval_expr(right)
@@ -1010,6 +1041,8 @@ class Parser:
             raise SemanticError(f"incompatible types for 'cat': {lt} and {rt}")
         if op == 'OpMatMul':
             return self.eval_matmul("@", lt, rt)
+        if op == 'OpMatAdd':
+            return self.eval_mat_add(lt, rt)
         if op in ('OpSub', 'OpMul', 'OpDiv', 'OpMod', 'OpPow'):
             if self.is_numeric(lt) and self.is_numeric(rt):
                 if lt == 'TDynamic' or rt == 'TDynamic': return 'TDynamic'
@@ -1113,6 +1146,9 @@ class Parser:
             elif self.match('Cat'):
                 r = self.parse_term()
                 left = ('BinaryOp', 'OpCat', left, r)
+            elif self.match('MatrixAdd'):
+                r = self.parse_term()
+                left = ('BinaryOp', 'OpMatAdd', left, r)
             else:
                 break
         return left
@@ -1601,7 +1637,43 @@ class Evaluator:
             raise RuntimeEvalError("right operand of 'in' must be iterable")
         if op == 'OpMatMul':
             return self.eval_matmul(a, b)
+        if op == 'OpMatAdd':
+            return self.eval_mat_add(a, b)
         raise RuntimeEvalError(f"Unsupported binop: {op}")
+
+    def _validate_mat_add_shape(self, v):
+        if not isinstance(v, list):
+            raise RuntimeEvalError("operator '++' requires list/matrix operands")
+        if not v:
+            return [0]
+        if all(isinstance(el, list) for el in v):
+            sub_shapes = [self._validate_mat_add_shape(el) for el in v]
+            if not all(s == sub_shapes[0] for s in sub_shapes[1:]):
+                raise RuntimeEvalError("operator '++' cannot be applied to irregular matrix")
+            return [len(v)] + sub_shapes[0]
+        if any(isinstance(el, list) for el in v):
+            raise RuntimeEvalError("operator '++' cannot be applied to irregular matrix")
+        if not all(self.is_num(el) for el in v):
+            raise RuntimeEvalError("matrix elements must be numeric for '++'")
+        return [len(v)]
+
+    def eval_mat_add(self, a, b):
+        s1 = self._validate_mat_add_shape(a)
+        s2 = self._validate_mat_add_shape(b)
+        if s1 != s2:
+            raise RuntimeEvalError(f"matrix dimension mismatch in '++': {s1} vs {s2}")
+        return self._eval_mat_add_elem(a, b)
+
+    def _eval_mat_add_elem(self, a, b):
+        if isinstance(a, list) and isinstance(b, list):
+            if len(a) != len(b):
+                raise RuntimeEvalError(f"matrix/list dimension mismatch in '++': {len(a)} vs {len(b)}")
+            return [self._eval_mat_add_elem(x, y) for x, y in zip(a, b)]
+        if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
+            return self.check_int_range("'++'", a + b)
+        if self.is_num(a) and self.is_num(b):
+            return self.check_float_finite("'++'", self.coerce_int_to_float(a) + self.coerce_int_to_float(b))
+        raise RuntimeEvalError("matrix elements must be numeric for '++'")
 
     def values_equal(self, a, b):
         if isinstance(a, bool) or isinstance(b, bool):
@@ -2127,12 +2199,18 @@ negative_semantic_cases = [
     ("Vector x matrix dimension mismatch", "v = [1, 2]; a = [[1], [2], [3]]; r = v @ a;"),
     ("Irregular matrix in '@'", "a = [[1, 2], [3]]; b = [[1], [2]]; c = a @ b;"),
     ("Non-numeric matrix elements in '@'", 'a = [["a", "b"]]; b = [["c"], ["d"]]; c = a @ b;'),
+    ("Matrix addition dimension mismatch in '++'", "a = [[1, 2], [3, 4]]; b = [[1, 2, 3], [4, 5, 6]]; c = a ++ b;"),
+    ("Irregular matrix in '++'", "a = [[1, 2], [3]]; b = [[1, 2], [3]]; c = a ++ b;"),
+    ("Non-numeric matrix elements in '++'", 'a = [["a", "b"]]; b = [["c", "d"]]; c = a ++ b;'),
+    ("Scalar operands in '++'", "x = 1 ++ 2;"),
     ("Dot product dimension mismatch", "d = dot([1, 2], [3, 4, 5]);"),
     ("Reshape element count mismatch", "r = reshape(zeros(2, 3), [2, 2]);"),
     ("Zeros non-positive dimension", "m = zeros(0, 3);"),
     ("Indexing non-indexable scalar", "x = 10; y = x[0];"),
     ("Too many indices for 2D matrix", "m = [[1, 2], [3, 4]]; x = m[0, 1, 2];"),
     ("String immutability on indexed assignment", 's = "abc"; s[0] = "x";'),
+    ("Slice assignment rejected statically", "a = [1, 2, 3]; a[0:2] = [9];"),
+    ("Nested slice assignment rejected statically", "m = [[1, 2], [3, 4]]; m[0:1][0] = [9];"),
     ("Invalid dict key type (int)", 'd = {"a": 1}; x = d[0];'),
     ("Invalid 'in' left operand on string", 'x = 1 in "abc";'),
     ("Invalid built-in argument type: len(42)", "x = len(42);"),
@@ -2223,6 +2301,15 @@ haskell_scope_runs = [
     ("A: signed const int and float",
      "const A = -5;\nconst B = -1.5;\nconst C = +10;\nconst D = +2.5;\nprint(A);\nprint(B);\nprint(C);\nprint(D);\n",
      ["-5", "-1.5", "10", "2.5"]),
+    ("E: matrix addition '++' and list concat '+'",
+     "a = [[1, 2], [3, 4]];\nb = [[5, 6.5], [7, 8]];\nprint(a ++ b);\nprint([1, 2] + [3, 4]);\n",
+     ["[[6, 8.5], [10, 12]]", "[1, 2, 3, 4]"]),
+    ("E: dynamic irregular matrix rejected in '++'",
+     "def f(a, b) { return a ++ b; }\nprint(f([[1, 2], [3]], [[1, 2], [3]]));\n",
+     ["Runtime error: operator '++' cannot be applied to irregular matrix"]),
+    ("E: slice assignment rejected statically",
+     "a = [1, 2, 3];\na[0:2] = [9];\n",
+     ["Semantic error at line 2, column 1: slice assignment with ':' is not supported"]),
 ]
 
 for path, stdin_lines, expected_out in problem_runs:

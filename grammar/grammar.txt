@@ -140,6 +140,7 @@
 <expr> → <expr> "+" <term>
        | <expr> "-" <term>
        | <expr> "cat" <term>
+       | <expr> "++" <term>
        | <term>
 
 <term> → <term> "*" <factor>
